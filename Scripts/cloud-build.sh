@@ -5,6 +5,10 @@ mode="$1"
 if [ ! -s Web/engine.js ]; then
     node Scripts/engine.cjs
 fi
+node --check Web/coach.js
+node --check Web/camera.js
+node Tests/moves.cjs Web/vision.js Web/rules.js
+node Tests/engine.cjs
 python3 Scripts/prepare.py "$mode"
 xcodebuild -version
 if ! command -v xcodegen >/dev/null; then

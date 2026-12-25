@@ -2,7 +2,7 @@
 
 A chess practice board for iPhone with local Stockfish 18 Lite analysis, spoken hints and experimental camera tracking. Use it for solo practice, postgame study or coaching sessions where everyone agrees to use an engine.
 
-**[iPhone setup and TestFlight guide](iPhone-Setup.md)** · [Cloud build status](../../actions) · [Third-party credits](Web/credits.txt)
+**[iPhone setup and TestFlight guide](iPhone-Setup.md)** · [Cloud build status](https://github.com/crazegaming1115/Stark-Chess/actions) · [Third-party credits](Web/credits.txt)
 
 The iOS app can request a direct video feed from paired Ray-Ban Meta glasses via Meta’s Device Access Toolkit. The web version can use a phone camera or imported photos. Safari does not connect directly to the glasses camera. The physical camera integration needs testing on your devices.
 
@@ -25,6 +25,7 @@ The cloud build fetches the pinned Stockfish package and verifies the archive be
 ```sh
 node Scripts/engine.cjs
 node Tests/moves.cjs Web/vision.js Web/rules.js
+node Tests/engine.cjs
 bash Scripts/cloud-build.sh check
 ```
 
