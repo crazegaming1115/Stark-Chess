@@ -52,6 +52,9 @@
        <button class="primary" id="start" data-icon="Camera">Start camera</button>
        <button id="photo" data-icon="ImagePlus">Use a photo</button>
       </div>
+      <label class="setting cameraToggle sidePicker" for="liveSide">Best move for
+       <select id="liveSide"><option value="near">My side · Auto</option><option value="w">White</option><option value="b">Black</option><option value="both">Both sides</option><option value="off">Only when I ask</option></select>
+      </label>
       <label class="setting cameraToggle" for="handsfree">Auto-confirm clear moves<input type="checkbox" id="handsfree"></label>
       <input type="file" id="file" accept="image/*" hidden><p id="error" role="status"></p>
       <small>Processed on this device. Get permission from everyone in view.</small>
@@ -115,7 +118,7 @@
 </div></dialog>
 <div id="toast" role="status" hidden></div>
 <script src="art.js"></script><script src="rules.js"></script><script src="vision.js"></script>
-<script src="tracking.js"></script><script src="studio.js"></script><script src="coach.js"></script>
+<script src="tracking.js"></script><script src="sight.js"></script><script src="studio.js"></script><script src="coach.js"></script>
 <script src="sessions.js"></script><script src="camera.js"></script><script src="engine.js" defer></script>
 </body>
 </html>

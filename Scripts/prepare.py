@@ -63,8 +63,8 @@ def personal_spec(spec):
         ('CODE_SIGN_ENTITLEMENTS: StarkChess.entitlements',
          'SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) STARK_BLUETOOTH"'),
         ('org.example.starkchess.preview', 'com.crazegaming1115.starkchess.bt'),
-        ('MARKETING_VERSION: "1.0"', 'MARKETING_VERSION: "1.1"'),
-        ('CURRENT_PROJECT_VERSION: "1"', 'CURRENT_PROJECT_VERSION: "2"'),
+        ('MARKETING_VERSION: "1.0"', 'MARKETING_VERSION: "1.2"'),
+        ('CURRENT_PROJECT_VERSION: "1"', 'CURRENT_PROJECT_VERSION: "3"'),
     ]:
         check(spec.count(original) == 1, 'Project setting changed: ' + original)
         spec = spec.replace(original, replacement)

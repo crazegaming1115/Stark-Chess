@@ -6,10 +6,9 @@
  * const next = Vision.sample(newImageData, sameOrUpdatedCorners);
  * const result = Vision.detect(base, next, chess.moves({verbose:true}));
  *
- * Only advance the reference after the player confirms ONE move. Never learn
- * an unclear frame as the baseline. A promotion needs a human piece choice.
- * For moving cameras, update the corners or reframe before scanning. Small
- * translations and tilts are corrected, but the board is not located for you.
+ * Advance the reference only after a clear legal move. Promotions require
+ * a human piece choice. GridTracker supplies corners as the viewpoint moves
+ * and Sight double-checks the evidence for live tracking.
  * Confidence measures image evidence, not probability or chess strength.
  */
 (function (root) {

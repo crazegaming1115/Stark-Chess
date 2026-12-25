@@ -40,7 +40,7 @@ See [Codemagic’s signing guide](https://docs.codemagic.io/yaml-code-signing/si
 
 ## 5. Try the glasses
 
-Wear the glasses, keep Bluetooth and Wi-Fi enabled, then open Stark Chess and select the glasses camera. Approve the Meta AI handoff and requested permissions. Allow Local Network access and accept joining your glasses’ Wi-Fi. Return to the coach and start again if prompted. Keep the app open while using the camera. If spoken hints come from your phone, select your glasses as the audio destination in Control Center.
+Wear the glasses, keep Bluetooth and Wi-Fi enabled, then open Stark Chess and select the glasses camera. Approve the Meta AI handoff and requested permissions. Allow Local Network access and accept joining your glasses’ Wi-Fi. Return to the coach and start again if prompted. Keep the app open while using the camera. For spoken moves, select your glasses as the audio destination in Control Center. Tap Voice in the app, check the output and confirm it. The app mutes speech if the output changes.
 
 Begin with a well-lit board and keep all four corners in view. Check the board and turn before trusting a suggestion. A moving viewpoint, reflections or tall pieces can cause missed or incorrect moves.
 
@@ -48,5 +48,5 @@ Begin with a well-lit board and keep all four corners in view. Check the board a
 
 - **No developer toggle or a failed registration.** Check the account tied to your glasses, Meta’s verification status and the on-glasses software update in Meta AI. This project uses a custom callback for your own verified Developer Mode session. It does not configure a Meta public release channel.
 - **Missing capability or mismatched profile.** Check both Wi-Fi capabilities on the Apple ID for the app. Regenerate the profile, fetch it again in Codemagic and make sure it matches your distribution certificate.
-- **Compiler or package error.** Share only the first error and its surrounding non-sensitive lines. The unsigned GitHub check uses macOS 26. Codemagic uses Xcode 27. Both use [Meta Wearables DAT 1.2.0](https://github.com/meta/meta-wearables-dat-ios/tree/1.2.0), iOS 17.2 or later and an iPhone. The SDK itself may require a newer Meta AI app or firmware.
+- **Compiler or package error.** Share only the first error and its surrounding non-sensitive lines. The GitHub check selects Xcode 27.2. Codemagic uses Xcode 27. Both use [Meta Wearables DAT 1.2.0](https://github.com/meta/meta-wearables-dat-ios/tree/1.2.0), iOS 17.2 or later and an iPhone. The SDK itself may require a newer Meta AI app or firmware.
 - **No camera feed.** Check Local Network and Bluetooth permissions for Stark Chess in iPhone Settings, then reconnect the glasses. The Wi-Fi link can temporarily replace your normal Wi-Fi. The build disables optional Meta SDK analytics and crash reporting.

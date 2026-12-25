@@ -1,4 +1,4 @@
-"""Check a Codemagic Bluetooth download locally. Never extract, sign or launch it."""
+"""Check a Bluetooth development download locally. Never extract, sign or launch it."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -63,7 +63,12 @@ def inspect_ipa(path, engine=WEB / 'engine.js'):
             require(len(head) == 32 and struct.unpack_from('<II', head) == (0xfeedfacf, 0x0100000c)
                     and struct.unpack_from('<I', head, 12)[0] == 2,
                     'Expected an arm64 Mach-O iPhone app.')
-            resources = RESOURCES + STUDIO if info.get('CFBundleShortVersionString') == '1.1' else RESOURCES
+            resources = RESOURCES
+            version = info.get('CFBundleShortVersionString')
+            if version in ('1.1', '1.2'):
+                resources += STUDIO
+            if version == '1.2':
+                resources += ('sight.js',)
             for name in resources:
                 require(archive.getinfo(PREFIX + 'Web/' + name).file_size > 0,
                         'Missing web resource ' + name)
@@ -77,7 +82,7 @@ def inspect_ipa(path, engine=WEB / 'engine.js'):
         raise ValueError(str(error)) from None
     except (zipfile.BadZipFile, KeyError, TypeError, AttributeError, EOFError,
             NotImplementedError, plistlib.InvalidFileException) as error:
-        raise ValueError('Cannot read the Bluetooth app. Download the intact IPA from Codemagic.') from error
+        raise ValueError('Cannot read the Bluetooth app. Download the intact IPA from your build.') from error
     with path.open('rb') as source:
         return digest_file(source)
 
@@ -89,5 +94,5 @@ if __name__ == '__main__':
         digest = inspect_ipa(parser.parse_args().ipa)
     except (OSError, ValueError) as error:
         raise SystemExit(str(error)) from None
-    print('Stark Chess BT package checks passed. Use only a build from your own Codemagic account.')
+    print('Stark Chess BT package checks passed. Use only an artifact from your own build.')
     print('SHA-256', digest)

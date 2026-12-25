@@ -165,7 +165,13 @@ aside{display:flex;flex-direction:column;gap:16px;padding-top:3px}
 #camera .buttons button{flex:auto;font-size:.88rem;gap:6px;min-height:46px}
 .cameraSources,.cameraToggle{max-width:405px}
 #camera .cameraSources .primary{flex:1 0 100%}
-.cameraToggle{padding:7px 2px;width:100%;text-align:left;font-size:.9rem}
+.cameraToggle{padding:6px 2px;width:100%;text-align:left;font-size:.9rem}
+#intro .sidePicker{border-bottom:1px solid var(--line);padding-bottom:12px;gap:8px}
+#liveSide{width:auto;min-width:0;max-width:60%;margin:0;min-height:41px;padding:6px 9px;background:var(--soft);border:1px solid var(--line);border-radius:10px;font-size:.87rem;font-weight:700;color:var(--mint)}
+#trackingLabel{display:flex;align-items:center;line-height:1.25}
+#trackingLabel:not(:empty):before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block;margin-right:8px;flex-shrink:0}
+#trackingLabel[data-state=live]:before{box-shadow:0 0 0 4px #90efd017}
+#previewRate{flex-shrink:0}
 #error,#invalid{color:#ffc99f;font-size:.9rem}
 #error:empty{display:none}
 .capture{position:relative;display:flex;justify-content:center;min-height:80px;border-radius:18px 18px 0 0;background:#060c12;overflow:hidden}

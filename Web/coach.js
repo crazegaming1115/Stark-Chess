@@ -17,13 +17,21 @@ function read(key,fallback){try{return JSON.parse(localStorage.getItem(key))??fa
 function write(key,data){try{localStorage.setItem(key,JSON.stringify(data));return true}catch{return false}}
 const standard=new Chess().fen(),priorGame=read('stark-v1',{});
 const speeds={fast:['Quick',350],balanced:['Balanced',850],deep:['Deep',2500]};
-const settings={auto:'off',autoMove:false,volume:.12,speed:'balanced',theme:'jade',...priorGame.settings,voice:false};
+const settings={auto:'off',autoMove:true,liveSide:'near',volume:.12,speed:bridge?'fast':'balanced',theme:'jade',...priorGame.settings,voice:false};
+// A separate camera preference keeps the tabletop workflow independent
+// of analysis and replay on the manual board.
+if(!priorGame.settings?.liveSide){
+ settings.liveSide=['w','b','both'].includes(settings.auto)?settings.auto:'near';
+ settings.autoMove=true
+}
+if(!['near','w','b','both','off'].includes(settings.liveSide))settings.liveSide='near';
 if(!Object.hasOwn(speeds,settings.speed))settings.speed='balanced';
 if(!['jade','slate','oak'].includes(settings.theme))settings.theme='jade';
 if(!['off','w','b','both'].includes(settings.auto))settings.auto='off';
 settings.volume=Math.min(.5,Math.max(.01,Number(settings.volume)||.12));
 let game=new Chess(),initial=standard,flip=false,selected=null,hintMove=null,hintText='',recent=[],future=[],busy=false;
 let exercise=null,practiceOriginal=null,screen='board',activeLines=[],speechDevice='',confirmingVoice=false;
+let deferredSpeech=false;
 let timer,activePage='board',practiceTab='mate';
 try{
  if(priorGame.initial){
@@ -60,14 +68,16 @@ function volume(){
  b.setAttribute('aria-label',settings.voice?'Mute spoken moves':'Enable spoken moves');
  b.setAttribute('aria-pressed',settings.voice);
  $('repeat').hidden=!settings.voice||!hintText||!!exercise;
- $('handsfree').checked=!!settings.autoMove;
+ $('handsfree').checked=!!settings.autoMove;$('liveSide').value=settings.liveSide;
  $('speedLabel').textContent=speeds[settings.speed][0];
  document.body.dataset.theme=settings.theme
 }
 // Only the top engine move goes to speech. Other lines and position facts are visual.
-function stopVoice(){if(bridge)bridge.postMessage({speak:'',volume:0});else window.speechSynthesis?.cancel()}
+function stopVoice(){deferredSpeech=false;if(bridge)bridge.postMessage({speak:'',volume:0});else window.speechSynthesis?.cancel()}
 function speakBest(){
  if(!settings.voice||!hintText||exercise||document.hidden)return;
+ if(window.cameraSpeechReady&&!window.cameraSpeechReady()){deferredSpeech=true;return}
+ deferredSpeech=false;
  if(bridge){bridge.postMessage({speak:hintText,volume:settings.volume});return}
  if(!window.speechSynthesis)return;
  speechSynthesis.cancel();
@@ -106,41 +116,46 @@ $('sound').onclick=()=>{
  else toast('Speech is unavailable here. Use the iPhone app.')
 };
 $('repeat').onclick=speakBest;
+$('liveSide').onchange=()=>{settings.liveSide=$('liveSide').value;save()};
 $('handsfree').onchange=()=>{settings.autoMove=$('handsfree').checked;save()};
 function preferences(){
- dialog('Settings','<label for="auto">Show best move automatically</label><select id="auto"><option value="off">Only when I ask</option><option value="w">When White is to move</option><option value="b">When Black is to move</option><option value="both">For both sides</option></select>'+
+ dialog('Settings','<label for="auto">Automatic moves on the digital board</label><select id="auto"><option value="off">Only when I ask</option><option value="w">When White is to move</option><option value="b">When Black is to move</option><option value="both">For both sides</option></select>'+
+ '<label for="sideSetting">Best move for the live camera</label><select id="sideSetting"><option value="near">My side · Auto</option><option value="w">White</option><option value="b">Black</option><option value="both">Both sides</option><option value="off">Only when I ask</option></select>'+
  '<label class="setting" for="autoMove">Auto-confirm clear camera moves<input type="checkbox" id="autoMove"></label><p class="fine">Requires three matching scans. Promotions and uncertain moves always need your confirmation.</p>'+
  '<label for="searchDepth">Search time</label><select id="searchDepth"><option value="fast">Quick · 0.35 seconds</option><option value="balanced">Balanced · 0.85 seconds</option><option value="deep">Deep · 2.5 seconds</option></select>'+
  '<label for="boardTheme">Board color</label><select id="boardTheme"><option value="jade">Jade</option><option value="slate">Slate</option><option value="oak">Walnut</option></select>'+
  slider()+'<p id="voiceDevice"></p><button id="settingsHelp" class="subtle">How to use Stark Chess</button>',[
  button('Cancel',closeModal),button('Save settings',()=>{
   const changed=settings.speed!==$('searchDepth').value;
+  const changedSide=settings.liveSide!==$('sideSetting').value;
+  settings.liveSide=$('sideSetting').value;
   settings.auto=$('auto').value;settings.autoMove=$('autoMove').checked;
   settings.volume=Number($('quiet').value)/100;settings.speed=$('searchDepth').value;settings.theme=$('boardTheme').value;
   closeModal();volume();save();
-  if(changed&&hintMove&&!exercise){clearResult();requestHint()}else autoHint()
+  if(changedSide&&activePage==='camera'){cancelHint();clearResult();autoHint()}
+  else if(changed&&hintMove&&!exercise){stopVoice();clearResult();requestHint()}else autoHint()
  },true)]);
- $('auto').value=settings.auto;$('autoMove').checked=settings.autoMove;wireVolume();
+ $('auto').value=settings.auto;$('sideSetting').value=settings.liveSide;$('autoMove').checked=settings.autoMove;wireVolume();
  $('searchDepth').value=settings.speed;$('boardTheme').value=settings.theme;
  $('voiceDevice').textContent=settings.voice?'Speaking moves on '+speechDevice:'Voice is off. Use the speaker button to choose your output.';
  $('settingsHelp').onclick=guide
 }
 $('prefs').onclick=preferences;
 $('speed').onclick=()=>{
- dialog('Search time','<p>Longer searches give Stockfish more time to compare its top three choices.</p>',
+ dialog('Search time','<p>Live tracking searches for one best move. The board can compare up to three moves. Longer searches take more time.</p>',
   Object.entries(speeds).map(([key,[label,ms]])=>button(label+' · '+ms/1000+'s',()=>{
    closeModal();settings.speed=key;save();volume();if(hintMove&&!exercise){clearResult();requestHint()}
   },key===settings.speed)))
 };
 function guide(){
  dialog('Practice with Stark','<h3>Board</h3><p>Tap a piece and its destination, or drag the piece. Use the arrows to replay a game. Playing from an earlier position starts a new line and saves the old one in Library.</p>'+
- '<h3>Voice</h3><p>Choose your glasses in iPhone Control Center, tap Voice, then confirm the output. Only the top move is spoken. Choose your side in Settings for automatic moves.</p>'+
- '<h3>Camera</h3><p>Match the physical and digital positions. Flip the board if Black is closest. Show all 64 squares and tap Find board or mark each outer corner clockwise from the top left. Check the grid, then use the reference. Make one move at a time and lift your hand away.</p>'+
+ '<h3>Voice</h3><p>Choose your glasses in iPhone Control Center, tap Voice, then confirm the output. Only the top move is spoken. My side uses the color nearest you. Choose White or Black in Camera to override it.</p>'+
+ '<h3>Camera</h3><p>Set up a new game and show the whole playing grid. The app looks for the board, checks the starting setup and tracks moves. Keep it in view and clear your hand after each move. If you look away, show the whole board again. Use Set corners if it needs help. For a game in progress, match your digital position first.</p>'+
  '<p>Images stay in memory. Ask everyone in view for permission. Use Stockfish only for solo practice or agreed coaching.</p>'+
  '<h3>Practice &amp; Library</h3><p>Try a mate in one or learn an opening line without changing your game. The bookmark saves a game on this device. Use Copy PGN for a portable copy.</p>',[button('Done',closeModal,true)])
 }
 $('guide').onclick=guide;
-$('about').onclick=()=>dialog('Stark Chess 1.1','<p>Local analysis by Stockfish 18 Lite. Chess.js checks moves. Chess artwork by Cburnett and Rfc1394, adapted by shaack and recolored under CC BY-SA 3.0.</p><p><a href="credits.txt">Credits and licenses</a></p><p><a href="https://github.com/nmrugg/stockfish.js/tree/v18.0.0">Stockfish.js source</a></p>');
+$('about').onclick=()=>dialog('Stark Chess 1.2','<p>Local analysis by Stockfish 18 Lite. Chess.js checks moves. Chess artwork by Cburnett and Rfc1394, adapted by shaack and recolored under CC BY-SA 3.0.</p><p><a href="credits.txt">Credits and licenses</a></p><p><a href="https://github.com/nmrugg/stockfish.js/tree/v18.0.0">Stockfish.js source</a></p>');
 function point(square){
  let x=files.indexOf(square[0]),y=8-Number(square[1]);if(flip){x=7-x;y=7-y}
  return [x*100+50,y*100+50]
@@ -174,7 +189,7 @@ function describe(title,copy){
  $('advice').replaceChildren(element('h2','',title),element('p','',copy))
 }
 function clearResult(){
- hintMove=null;hintText='';activeLines=[];
+ hintMove=null;hintText='';activeLines=[];deferredSpeech=false;
  $('analysis').hidden=true;$('variations').hidden=true;$('compare').setAttribute('aria-expanded','false');
  $('repeat').hidden=true;$('depth').textContent='';$('coach').classList.remove('hasMove');
  $('hint').innerHTML=svg('Sparkles')+'Show best move';$('hint').disabled=!!gameEnd();
@@ -288,7 +303,12 @@ function replacePosition(g,base,rest=[],reverse=flip){
 $('new').onclick=()=>{
  if(exercise){exitExercise();return}
  const play=()=>{
-  archiveCurrent(false);const g=new Chess();replacePosition(g,g.fen(),[],false)
+  archiveCurrent(false);const g=new Chess();
+  if(activePage==='camera'&&(window.liveTracking?.()||!window.cameraLive?.())){
+   cancelHint();game=g;initial=g.fen();future=[];flip=false;closeModal();
+   window.restartLive();render();return
+  }
+  replacePosition(g,g.fen(),[],false)
  };
  dialog('New game','<p>Your current moves will be saved to Library on this device.</p>',[
   button('Cancel',closeModal),button('Start game',play,true)])
@@ -367,22 +387,24 @@ function boot(){
 function pump(){
  if(!pending||!ready||job)return;
  job=pending;pending=null;
+ worker.postMessage('setoption name MultiPV value '+(job.single?1:3));
  worker.postMessage('position fen '+job.start+(job.moves?' moves '+job.moves:''));
  worker.postMessage('go movetime '+job.ms);timeoutId=setTimeout(recover,15000)
 }
 function cancelHint(){
  if(job&&!job.cancel){job.cancel=true;worker?.postMessage('stop')}
  pending=null;busy=false;
- if(hintText&&settings.voice)stopVoice()
+ deferredSpeech=false;if(hintText&&settings.voice)stopVoice()
 }
 function autoHint(){
- if(!exercise&&!future.length&&['board','camera'].includes(activePage)&&!game.isGameOver()&&!hintMove&&!busy&&[game.turn(),'both'].includes(settings.auto))requestHint()
+ const side=activePage==='camera'?window.cameraRecommendation?.():settings.auto;
+ if(!exercise&&!future.length&&['board','camera'].includes(activePage)&&!game.isGameOver()&&!hintMove&&!busy&&[game.turn(),'both'].includes(side))requestHint()
 }
 function requestHint(){
  if(exercise){exerciseButton();return}
  if(busy||game.isGameOver())return;
- if(hintMove){if(settings.voice)stopVoice();clearResult();return}
- pending={fen:game.fen(),start:initial,moves:recent.map(longMove).join(' '),ms:speeds[settings.speed][1],records:new Map()};
+ if(hintMove){window.suppressLiveMove?.();if(settings.voice)stopVoice();clearResult();return}
+ pending={single:!!window.liveTracking?.(),fen:game.fen(),start:initial,moves:recent.map(longMove).join(' '),ms:speeds[settings.speed][1],records:new Map()};
  busy=true;$('hint').disabled=true;$('hint').innerHTML=svg('AudioLines')+'Analyzing…';
  if(!worker&&document.readyState==='complete')boot();pump()
 }
@@ -401,7 +423,7 @@ function result(uci,records){
  $('advice').append(rail);$('coach').classList.add('hasMove');
  $('hint').disabled=false;$('hint').innerHTML=svg('Eye')+'Hide move';$('repeat').hidden=!settings.voice;
  $('depth').textContent=row.info.depth?'Depth '+row.info.depth:'';
- $('analysis').hidden=false;showLines();arrow(m);window.redrawCamera?.();
+ $('analysis').hidden=activeLines.length<2;if(activeLines.length>1)showLines();arrow(m);window.redrawCamera?.();
  if(settings.voice)speakBest()
 }
 function showLines(){

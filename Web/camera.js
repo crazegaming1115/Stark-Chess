@@ -2,8 +2,8 @@
 (()=>{
 const frame=$('frame'),ctx=frame.getContext('2d',{willReadFrequently:true}),overlay=$('overlay'),pen=overlay.getContext('2d'),video=$('video');
 let source='',mode='',corners=[],reference=null,stream=null,tick=0,epoch=0,match='',count=0,drawPending=false,hasFrame=false;
-let last=0,legal=[],lastFen='',wakeLock,tracked=null,outline=null;
-let rateStart=null,rateFrames=0,lockLost=false,lossCount=0,prior=null,holdTimer;
+let last=0,legal=[],pieces=[],lastFen='',wakeLock,tracked=null,outline=null;
+let rateStart=null,rateFrames=0,lockLost=false,prior=null,holdTimer;
 const fps=$('previewRate'),alignment=$('trackingLabel');
 function label(text,state=''){
  if(alignment.textContent!==text)alignment.textContent=text;
@@ -22,6 +22,108 @@ function countFrame(now){
  }
  clearTimeout(holdTimer);holdTimer=setTimeout(()=>resetRate('Waiting'),1800)
 }
+// Search on a dedicated thread. There can be one search in flight. A result
+// only seeds a fit on a newer frame, never a baseline or a move by itself.
+let finder=null,finderURL='',working=false,localOnly=false,proposed=null,scanId=0;
+let lastSearch=-Infinity,wide=false,seed=null,setup=null,setupCount=0,searchStart=0;
+let alignedFen='',visible=false,visibleAt=0,latestCandidate=null,assured=true,hiddenPosition='';
+function resetSearch(){
+ scanId++;proposed=seed=setup=null;setupCount=0;lastSearch=-Infinity;wide=false;
+ if(finder){finder.terminate();finder=null}
+ if(finderURL){URL.revokeObjectURL(finderURL);finderURL=''}
+ working=false
+}
+function discover(image,now){
+ if(proposed){
+  const current=proposed;proposed=null;
+  if(now-current.at<850){
+   const fit=GridTracker.track(image,current.grid);
+   if(fit&&fit.matched>=32)return fit
+  }
+ }
+ if(working&&now-lastSearch>1500){localOnly=true;resetSearch()}
+ if(working||now-lastSearch<235)return null;
+ lastSearch=now;wide=!wide;
+ if(!localOnly&&typeof Worker==='function'&&typeof MessageChannel==='function'){
+  try{
+   if(!finder){
+    const id=scanId;
+    finderURL=URL.createObjectURL(new Blob([GridTracker.workerSource()],{type:'text/javascript'}));
+    finder=new Worker(finderURL);
+    finder.onmessage=({data})=>{
+     if(scanId!==id)return;
+     working=false;
+     if(data)proposed={grid:data,at:lastSearch}
+    };
+    finder.onerror=()=>{if(scanId===id){localOnly=true;resetSearch()}}
+   }
+   working=true;
+   // getImageData produced a private copy. Never transfer the preview canvas.
+   finder.postMessage({frame:{width:image.width,height:image.height,data:image.data},wide:!wide},[image.data.buffer]);
+   return null
+  }catch{localOnly=true;resetSearch()}
+ }
+ return GridTracker.locate(image,!wide)
+}
+window.liveTracking=()=>source==='native'||source==='phone';
+window.cameraSpeechReady=()=>!window.liveTracking()||
+ (mode==='watch'&&visible&&!lockLost&&alignedFen===game.fen()&&performance.now()-visibleAt<=750);
+window.suppressLiveMove=()=>{if(window.liveTracking())hiddenPosition=game.fen()};
+window.cameraRecommendation=()=>{
+ if(source==='photo')return settings.auto;
+ if(!window.liveTracking()||hiddenPosition===game.fen()||!window.cameraSpeechReady())return 'off';
+ return settings.liveSide==='near'?(flip?'b':'w'):settings.liveSide
+};
+function signalReady(){
+ visible=true;visibleAt=performance.now();
+ if(deferredSpeech&&hintText&&settings.voice)speakBest();
+ autoHint()
+}
+function resetVotes(){
+ match='';count=0;latestCandidate=null;assured=true
+}
+function positionKey(){
+ const fen=game.fen();
+ if(fen!==lastFen){lastFen=fen;legal=game.moves({verbose:true});pieces=Sight.layout(game.board())}
+ return fen
+}
+function attemptSetup(now){
+ const image=ctx.getImageData(0,0,frame.width,frame.height);
+ let current=seed&&GridTracker.track(image,seed);
+ if(!current||current.matched<31){
+  setupCount=0;setup=seed=null;
+  current=discover(image,now);
+  if(!current){
+   corners=[];paint();label('Looking for board');
+   if(now-searchStart>3800)update('Show all four edges in good light. You can also use Set corners.');
+   return
+  }
+ }
+ seed=current;corners=current.corners;paint();positionKey();
+ const front=Vision.sample(image,corners);
+ const first=game.fen()===standard;
+ const seen=Sight.match(front,pieces,first);
+ if(!seen){
+  setupCount=0;setup=null;label('Checking position','warn');
+  update(first?'Show both starting rows on each side. Use Find board to check manually.':
+   'Match the pieces to your saved board. Tap New game for the starting position.');
+  return
+ }
+ const still=setup&&setup.flip===seen.flip&&now-setup.at<700&&
+    Vision.detect(setup.front,front,legal).reason==='no-change';
+ setupCount=still?setupCount+1:1;
+ setup={front,at:now,flip:seen.flip};
+ label('Board found · '+setupCount+' / 3');
+ update('Hold steady with '+(seen.flip?'Black':'White')+' nearest you.');
+ if(setupCount<3)return;
+ // The position, side and grid agreed in three independent frames.
+ flip=seen.flip;save();draw();
+ reference=flip?sample(image):front;
+ tracked=current;prior=null;resetSearch();watch()
+}
+function trackingLabel(){
+ return (tracked?'Tracking':'Fixed outline')+' · '+orientation()+' near'
+}
 const sides=['top left','top right','bottom right','bottom left'];
 const cornerName=i=>(flip?['h1','a1','a8','h8']:['a8','h8','h1','a1'])[i];
 const update=t=>$('instruction').textContent=t;
@@ -36,8 +138,12 @@ function tab(selected){
 }
 function stop(reason='',tell=true){
  const notify=bridge&&source==='native'&&tell;
- source='';mode='';epoch++;count=0;match='';corners=[];reference=null;hasFrame=drawPending=false;
- last=0;lossCount=0;lockLost=false;tracked=outline=prior=null;resetRate();label('');
+ if(window.liveTracking()){
+  cancelHint();if(!hintMove)clearResult()
+ }
+ resetSearch();resetVotes();hiddenPosition=alignedFen='';visible=false;
+ source='';mode='';epoch++;corners=[];reference=null;hasFrame=drawPending=false;
+ last=0;lockLost=false;tracked=outline=prior=null;resetRate();label('');
  clearInterval(tick);stream?.getTracks().forEach(t=>t.stop());video.srcObject=null;stream=null;
  wakeLock?.release().catch(()=>{});wakeLock=null;
  ctx.clearRect(0,0,frame.width,frame.height);pen.clearRect(0,0,frame.width,frame.height);
@@ -48,14 +154,17 @@ window.closeCamera=()=>{stop();tab(false)};
 window.cameraLive=()=>!!source;
 window.openCamera=()=>{
  if(source)return;
- tab(true);
- const setup='Match the Board tab with '+orientation()+' nearest you. Keep all 64 squares visible.';
- $('camdesc').textContent=bridge
-  ? 'Choose Connect glasses for the Meta camera. Leave this app open. '+setup
-  : 'This browser uses this device’s camera or two photos taken before and after a move. For live Meta video, open Stark Chess BT on your iPhone. '+setup
+ cancelHint();clearResult();tab(true);
+ const next=game.fen()===standard?'Start with all 32 pieces. The camera finds the board and your side.':
+   'Resume the position on the Board tab or tap New game first.';
+ $('camdesc').textContent=(bridge?'':'Live Meta video uses the iPhone app. ')+next+' Show all 64 squares and move one piece at a time.'
 };
 $('onBoard').onclick=()=>steer('board');
 $('onCam').onclick=()=>steer('camera');
+window.restartLive=()=>{
+ resetSearch();resetVotes();reference=tracked=prior=null;alignedFen=hiddenPosition='';
+ if(hasFrame)ready();else if(!source)window.openCamera()
+};
 function panel(){
  $('intro').hidden=true;$('view').hidden=false;
 }
@@ -63,9 +172,10 @@ function wait(message){
  panel();mode='wait';update(message);label('Connecting');tools()
 }
 function ready(){
+ resetSearch();visible=false;searchStart=performance.now();last=-Infinity;
  mode='preview';corners=[];outline=tracked=null;lockLost=false;paint();
  update('Keep all 64 squares in view with '+orientation()+' nearest you.');
- label('Frame your board');
+ label('Looking for board');
  tools(control('Find board',locate,true),control('Set corners',calibrate))
 }
 function locate(){
@@ -73,13 +183,13 @@ function locate(){
  try{
   const result=GridTracker.locate(ctx.getImageData(0,0,frame.width,frame.height));
   if(!result){update('No clear outline. Show all four edges or tap Set corners.');return}
-  mode='corners';resetRate('Still');corners=result.corners;
+  resetSearch();mode='corners';resetRate('Still');corners=result.corners;
   paint();offerReference(result)
  }catch{ready();update('Try Set corners to mark your board.')}
 }
 function calibrate(){
  if(!hasFrame)return;
- mode='corners';resetRate('Still');label('Set corners');corners=[];count=0;match='';tracked=null;lockLost=false;paint();ask();
+ resetSearch();mode='corners';resetRate('Still');label('Set corners');corners=[];count=0;match='';tracked=null;lockLost=false;paint();ask();
  tools(control('Restart',calibrate),control(source==='photo'?'Change photo':'Retake',()=>{if(source==='photo')$('file').click();else ready()}))
 }
 function ask(){
@@ -95,7 +205,7 @@ function paint(){
  for(const {x,y} of corners){pen.beginPath();pen.arc(x,y,(mode==='corners'?5:3)*unit,0,Math.PI*2);pen.fillStyle=lockLost?'#ffbc7a':'#75f5c1';pen.fill();pen.strokeStyle='#113e3a';pen.stroke()}
  if(corners.length!==4||lockLost)return;
  const map=GridTracker.grid(corners);if(!map)return;
- if(mode==='corners'){
+ if(mode==='corners'||mode==='preview'){
   pen.lineWidth=unit;pen.strokeStyle='#89e6c079';pen.beginPath();
   for(let i=1;i<8;i++)for(const [p,q] of [[map(i,0),map(i,8)],[map(0,i),map(8,i)]]){
    pen.moveTo(p.x,p.y);pen.lineTo(q.x,q.y)
@@ -137,8 +247,9 @@ function offerReference(auto=null){
   tools(control('Use reference',()=>{reference=baseline;tracked=fitted;prior=null;watch()},true),
    control('Redo',calibrate),...(source==='photo'?[]:[control('Retake',ready)]))
 }
-function watch(){
- count=0;match='';outline=null;lossCount=0;lockLost=false;mode=source==='photo'?'photo':'watch';last=0;paint();
+function watch(clear=true){
+ resetVotes();visible=false;if(alignedFen!==game.fen())hiddenPosition='';alignedFen=game.fen();outline=null;lockLost=false;
+ mode=source==='photo'?'photo':'watch';last=performance.now();paint();
  if(game.isGameOver()){mode='ended';resetRate('Still');label('Game over');update('Stop to return to the board.');tools();return}
  const prompt=color(game.turn())+' to move. ';
  if(source==='photo'){
@@ -146,61 +257,75 @@ function watch(){
   update(prompt+'Choose a photo taken after one move. You’ll mark the corners again.');
   tools(control('Next photo',()=>$('file').click(),true),control('Reset reference',()=>{reference=null;calibrate()}));return
  }
- label(tracked?'Tracking':'Fixed outline',tracked?'live':'');
+ label(trackingLabel(),tracked?'live':'');
  update(prompt+'Make one move and lift your hand away.');
- tools(control('Scan now',()=>scan(true),true),control('Reframe',()=>{reference=tracked=prior=null;ready()}))
+ tools(control('Scan now',()=>scan(true),true),control('Reframe',()=>{
+  cancelHint();clearResult();reference=tracked=prior=null;ready()
+ }));
+ if(clear)signalReady()
 }
 window.cameraUndo=()=>{
  if(mode!=='watch'||!prior||game.fen()!==prior.fen)return false;
  cancelHint();game.undo();reference=prior.baseline;prior=null;mode='restoring';render();
  resetRate('Still');label('Tracking paused');
  update('Put the pieces back on the board, then resume.');
- tools(control('Resume',watch,true),control('Reframe',()=>{reference=tracked=null;ready()}));return true
+ tools(control('Resume',()=>watch(false),true),control('Reframe',()=>{reference=tracked=null;ready()}));return true
 };
 function scan(manual){
  try{
   const image=ctx.getImageData(0,0,frame.width,frame.height);
   if(tracked){
    let next=GridTracker.track(image,tracked);
-   if(!next){
-    if(++lossCount%5===0){
-     const found=GridTracker.locate(image);
-     if(found&&found.sign===tracked.sign&&found.matched>=34)next=found
-    }
-    if(!next){
-     lockLost=true;match='';count=0;paint();label('Looking for board','warn');
-     update('Bring the full board back into view. Use Reframe to start over.');return
+   if(!next||next.matched<27){
+    const found=discover(image,performance.now());
+    if(found&&found.sign===tracked.sign&&found.matched>=32)next=found;
+    else{
+     visible=false;lockLost=true;resetVotes();paint();label('Looking for board','warn');
+     update('Bring the full board back into view. Your position is saved.');return
     }
    }
-   tracked=next;corners=next.corners;lossCount=0;lockLost=false;paint();
-   label('Tracking','live')
+   tracked=next;corners=next.corners;lockLost=false;paint();label(trackingLabel(),'live')
   }
   evaluate(sample(image),manual)
- }catch{count=0;match='';update('Check the corners and try again.')}
+ }catch{visible=false;resetVotes();update('Check the corners and try again.')}
 }
 function evaluate(captured,manual){
  if(!reference)return;
- if(lastFen!==game.fen()){lastFen=game.fen();legal=game.moves({verbose:true})}
- const r=Vision.detect(reference,captured,legal),m=r.move||r.candidates?.[0];
- const clear=r.reason==='ok'||r.reason==='promotion';
- if(!clear||!m){
-  count=0;match='';
+ positionKey();
+ const raw=Vision.detect(reference,captured,legal);
+ const r=tracked&&source!=='photo'?Sight.resolve(reference,captured,pieces,legal,flip,raw):raw;
+ const m=r.move||r.candidates?.[0];
+ visible=false;
+ if((r.reason!=='ok'&&r.reason!=='promotion')||!m){
+  resetVotes();
   if(source==='photo'){
    mode='photo';update(r.message+' Choose another photo or check the outline.');
    tools(control('Retry photo',()=>$('file').click(),true),control('Redo corners',calibrate));return
   }
-  if(manual||r.reason!=='no-change')update(r.message);else update(color(game.turn())+' to move. Waiting for a change.');
+  if(r.reason==='no-change'){
+   signalReady();
+   update(color(game.turn())+' to move. Waiting for a change.')
+  }else if(!manual&&r.reason==='motion')update('Keep the whole board in view and lift your hand away.');
+  else update(r.message);
   return
  }
- const key=longMove(m);count=match===key?count+1:1;match=key;
- if(!manual&&count<3){update('Checking '+m.from+' to '+m.to+'…');return}
+ const key=longMove(m);
+ if(match!==key){resetVotes();match=key}
+ // The same apparent endpoints are not sufficient if a hand is still moving.
+ if(!manual&&latestCandidate&&Vision.detect(latestCandidate,captured,legal).reason!=='no-change'){
+  count=0;assured=true
+ }
+ latestCandidate=captured;count++;
+ assured=assured&&r.confidence>=.8&&!r.review&&(!tracked||tracked.matched>=30);
+ const needed=r.recovered?4:3;
+ if(!manual&&count<needed){update('Checking '+m.from+' to '+m.to+'…');return}
  mode='confirm';outline=m;
  const apply=()=>{prior={baseline:reference,fen:game.fen()};reference=captured;watch()};
  const commit=()=>{if(r.reason==='promotion')choosePromotion(r.candidates,apply);else move(m,apply)};
- if(!manual&&settings.autoMove&&r.confidence>=.8&&r.reason==='ok'&&!$('modal').open){commit();return}
+ if(!manual&&settings.autoMove&&assured&&r.reason==='ok'&&!$('modal').open){commit();return}
  resetRate('Still');label('Check move');paint();
  update(color(m.color)+' · '+names[m.piece]+' from '+m.from+' to '+m.to+'. Does that match?');
- tools(control('Confirm',commit,true),control('Try again',watch))
+ tools(control('Confirm',commit,true),control('Try again',()=>watch(false)))
 }
 function paintFrame(input){
  if(!['wait','preview','watch'].includes(mode))return;
@@ -209,13 +334,21 @@ function paintFrame(input){
  let scale=Math.min(1,1000/Math.max(w,h));w=Math.round(w*scale);h=Math.round(h*scale);
  if(frame.width!==w||frame.height!==h){
   frame.width=overlay.width=w;frame.height=overlay.height=h;
-  if(source!=='photo'&&hasFrame){reference=null;corners=[];ready()}
+  if(source!=='photo'&&hasFrame){
+   resetSearch();resetVotes();visible=false;corners=[];
+   if(mode==='watch'&&tracked){lockLost=true;paint()}
+   else{reference=null;ready()}
+  }
  }
  ctx.drawImage(input,0,0,w,h);hasFrame=true;
  const now=performance.now();countFrame(now);
  if(mode==='wait')ready();
- if(mode==='watch'&&!$('modal').open&&now-last>=235){
-  if(now-last>1000){count=0;match=''}
+ if($('modal').open||source==='photo')return;
+ if(mode==='preview'&&now-last>=100){
+  last=now;
+  try{attemptSetup(now)}catch{seed=setup=null;setupCount=0;update('Show all four corners and hold steady.')}
+ }else if(mode==='watch'&&now-last>=95){
+  if(now-last>650){visible=false;resetVotes()}
   last=now;scan(false)
  }
 }

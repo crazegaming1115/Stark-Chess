@@ -13,7 +13,7 @@ const web = path.resolve(process.argv[2] || path.join(__dirname, '../Web'));
 
 const controls = new Map(), handlers = {}, outgoing = [];
 let previousFrame, clock = 0, saved, rendered=0;
-const storage=new Map([['stark-v1',JSON.stringify({settings:{auto:'b',voice:true,autoMove:false}})]]);
+const storage=new Map([['stark-v1',JSON.stringify({settings:{auto:'b',liveSide:'b',voice:true,autoMove:false,speed:'balanced'}})]]);
 const ctx = {
   drawImage(image){ previousFrame = image.src; rendered++; },
   getImageData(){ return previousFrame; },
@@ -72,7 +72,7 @@ const page = vm.createContext({
   }
 });
 page.window=page;
-for(const file of ['rules.js','vision.js','tracking.js','studio.js','coach.js','sessions.js','camera.js','engine.js']){
+for(const file of ['rules.js','vision.js','tracking.js','sight.js','studio.js','coach.js','sessions.js','camera.js','engine.js']){
   vm.runInContext(fs.readFileSync(path.join(web,file),'utf8'),page,{filename:file});
 }
 async function test(){
@@ -98,7 +98,10 @@ async function test(){
   const scene = opts=>camera(Object.fromEntries(board.board().flat().filter(Boolean).map(p=>[p.square,p.color])),opts);
   const send = async pic=>{clock+=500;await page.starkFrame(pic.frame);};
   const view=scene();
-  for(let n=0;n<=15;n++){clock+=1000/15;await page.starkFrame(view.frame);}
+  // An occluded board should stay live, without silently becoming the reference.
+  const covered=scene({hand:true});
+  for(let n=0;n<15;n++){clock+=1000/15;await page.starkFrame(covered.frame);}
+  clock+=1000/15;await page.starkFrame(view.frame);
   assert.equal(rendered,16);
   assert.equal(get('previewRate').textContent,'15 fps');
   button('Set corners');
@@ -125,7 +128,7 @@ async function test(){
   assert.deepEqual(spoken,['Queen D 8 to H 4.']);
   assert.equal(outgoing.find(m=>m.speak).volume,.12);
   assert.equal(get('advice').children[0].children[1].children[0].textContent,'Queen to h4');
-  assert.ok(get('variations').children.length>=2);
+  assert.equal(get('analysis').hidden,true);
   page.starkOutput('off','Audio changed.');
   assert.equal(get('repeat').hidden,true);
   assert.ok(get('mark').innerHTML.includes('path'));
@@ -176,5 +179,96 @@ async function test(){
   assert.equal(outgoing.filter(m=>typeof m==='string').length,nativeMessages);
   assert.deepEqual(saved.moves,['f2f3','e7e5','g2g4']);
   console.log('Simulated still photos passed including no-change retry, three confirmations and no native camera access.');
+  // Run a complete hands-free session from Black's chair. Exercise the
+  // actual grid worker source. Its result MUST be checked on newer frames.
+  get('new').onclick();get('actions').children.at(-1).onclick();board.reset();
+  get('onCam').onclick();get('liveSide').value='near';get('liveSide').onchange();
+  get('handsfree').checked=true;get('handsfree').onchange();
+  get('sound').onclick();page.starkOutput('choose','Practice glasses');
+  get('actions').children.at(-1).onclick();page.starkOutput('ready','Practice glasses');
+  page.URL=URL;page.MessageChannel=MessageChannel;
+  let lookups=0,stops=0;
+  page.Worker=class Finder {
+    constructor(){
+      this.sandbox=vm.createContext({postMessage:data=>this.onmessage({data})});
+      vm.runInContext(page.GridTracker.workerSource(),this.sandbox);
+    }
+    postMessage(input){
+      lookups++;
+      this.sandbox.onmessage({data:structuredClone(input)});
+    }
+    terminate(){stops++}
+  };
+  outgoing.length=0;
+  get('glasses').onclick();
+  const show=async (pic,n=1,ms=135)=>{
+    for(let i=0;i<n;i++){clock+=ms;await page.starkFrame(pic.frame)}
+  };
+  const obscured=scene({flip:true,hand:true});
+  const blackView=(dx=0)=>scene({flip:true,tilt:.31,noise:6,dx});
+  const noBoard=blackView();noBoard.frame.data.fill(96);
+  await show(noBoard,3);await show(obscured,2);
+  assert.deepEqual(saved.moves,[]);
+  assert.equal(outgoing.some(m=>m.speak),false);
+  assert.equal(page.cameraRecommendation(),'off');
+  board.move('e4');await show(blackView(),5);
+  assert.equal(page.cameraRecommendation(),'off','An advanced pawn is not a fresh game');
+  board.reset();
+  await show(blackView(-27),6);
+  assert.ok(lookups>0&&stops>0,'Worker active and released on successful calibration');
+  assert.equal(saved.flip,true,get('instruction').textContent);
+  assert.equal(page.cameraRecommendation(),'b');
+  assert.deepEqual(saved.moves,[]);
+  assert.equal(outgoing.some(m=>m.speak),false);
+  board.move('f3');await show(blackView(-26),2);
+  assert.deepEqual(saved.moves,[],'No early confirmation');
+  await show(noBoard,4);assert.equal(page.cameraRecommendation(),'off');
+  await show(blackView(27),6);
+  assert.deepEqual(saved.moves,['f2f3'],get('instruction').textContent);
+  board.move('e5');await show(blackView(26),3);
+  assert.deepEqual(saved.moves,['f2f3','e7e5'],get('instruction').textContent);
+  board.move('g4');await show(blackView(24),3);
+  assert.deepEqual(saved.moves,['f2f3','e7e5','g2g4'],get('instruction').textContent);
+  // While the engine is busy, lose the board. A stale call must wait until
+  // the position is in view again, without replaying an old camera frame.
+  await show(noBoard,4);
+  const waitUntil=async condition=>{
+    const end=Date.now()+12000;
+    while(!condition()&&Date.now()<end)await new Promise(resolve=>setTimeout(resolve,25));
+    assert.ok(condition(),'Expected Stockfish result');
+  };
+  await waitUntil(()=>vm.runInContext('!!hintMove',page));
+  assert.equal(outgoing.some(m=>m.speak),false);
+  await show(blackView(-24),6);
+  assert.deepEqual(outgoing.filter(m=>m.speak).map(m=>m.speak),['Queen D 8 to H 4.']);
+  assert.equal(outgoing.find(m=>m.speak).volume,.12);
+  await show(blackView(-25),4);
+  assert.equal(outgoing.filter(m=>m.speak).length,1);
+  get('undo').onclick();board.undo();
+  assert.deepEqual(saved.moves,['f2f3','e7e5']);
+  assert.equal(get('trackingLabel').textContent,'Tracking paused');
+  button('Resume');await show(blackView(-24),4);
+  assert.deepEqual(saved.moves,['f2f3','e7e5']);
+  page.starkOutput('off','Output disconnected');
+  board.move('g4');await show(blackView(-22),3);
+  assert.deepEqual(saved.moves,['f2f3','e7e5','g2g4']);
+  await waitUntil(()=>vm.runInContext('!!hintMove',page));
+  assert.equal(outgoing.filter(m=>m.speak).length,1,'Stay silent after disconnect');
+  board.move('Qh4#');await show(blackView(-20),4);
+  assert.equal(get('trackingLabel').textContent,'Game over');
+  assert.deepEqual(saved.moves,['f2f3','e7e5','g2g4','d8h4']);
+  const connections=outgoing.filter(m=>m==='start').length;
+  get('new').onclick();get('actions').children.at(-1).onclick();board.reset();
+  await show(scene({tilt:.28,noise:7}),6);
+  assert.equal(saved.flip,false);
+  assert.equal(page.cameraRecommendation(),'w');
+  assert.equal(outgoing.filter(m=>m==='start').length,connections,'Keep camera running for a new game');
+  await waitUntil(()=>vm.runInContext('!!hintMove',page));
+  assert.equal(outgoing.filter(m=>m.speak).length,1,'New game must not turn voice back on');
+  get('hint').onclick();
+  await show(scene({tilt:.28,noise:7}),5);
+  assert.equal(vm.runInContext('!!hintMove||busy',page),false,'Hide stays hidden for that position');
+  get('onBoard').onclick();
+  console.log('Hands-free Black session passed. Automatic orientation, look-away recovery, stale audio hold, undo, resume, disconnect and mate.');
 }
 test().catch(error=>{console.error(error);process.exitCode=1;});

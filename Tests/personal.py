@@ -28,11 +28,11 @@ class PersonalBuild(unittest.TestCase):
         write_spec(False, True)
         self.info = plistlib.loads(Path('build/Info-Bluetooth.plist').read_bytes())
         self.info.update(DTPlatformName='iphoneos', CFBundleExecutable='StarkChess',
-                         CFBundleShortVersionString='1.1', CFBundleVersion='2',
+                         CFBundleShortVersionString='1.2', CFBundleVersion='3',
                          CFBundleIdentifier='com.crazegaming1115.starkchess.bt')
         self.app = Path('StarkChess.app')
         (self.app / 'Web').mkdir(parents=True)
-        for resource in RESOURCES + STUDIO:
+        for resource in RESOURCES + STUDIO + ('sight.js',):
             (self.app / 'Web' / resource).write_bytes(b'fixture')
         (self.app / 'StarkChess').write_bytes(b'fixture')
         (self.app / 'StarkChess').chmod(0o755)
@@ -45,8 +45,8 @@ class PersonalBuild(unittest.TestCase):
     def test_profiles_stay_separate(self):
         spec = Path('.stark-spec.yml')
         self.assertIn('STARK_BLUETOOTH', spec.read_text())
-        self.assertIn('MARKETING_VERSION: "1.1"', spec.read_text())
-        self.assertIn('CURRENT_PROJECT_VERSION: "2"', spec.read_text())
+        self.assertIn('MARKETING_VERSION: "1.2"', spec.read_text())
+        self.assertIn('CURRENT_PROJECT_VERSION: "3"', spec.read_text())
         self.assertNotIn('CODE_SIGN_ENTITLEMENTS', spec.read_text())
         self.assertIn('build/Info-Bluetooth.plist', spec.read_text())
         self.assertEqual(self.info['CFBundleDisplayName'], 'Stark Chess BT')

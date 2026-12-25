@@ -10,6 +10,7 @@ node --check Web/camera.js
 node --check Web/sessions.js
 node Tests/moves.cjs Web/vision.js Web/rules.js
 node Tests/tracking.cjs
+node Tests/handsfree.cjs
 node Tests/studio.cjs
 node Tests/engine.cjs
 node Tests/bridge.cjs
@@ -25,6 +26,8 @@ if [ "$mode" = check ] || [ "$mode" = bluetooth ]; then
         CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
     app=build/DerivedData/Build/Products/Release-iphoneos/StarkChess.app
     test -s "$app/Web/index.html"
+    test -s "$app/Web/engine.js"
+    test -s "$app/Web/sight.js"
     if [ "$mode" = bluetooth ]; then
         python3 Scripts/package_bluetooth.py "$app"
     else
