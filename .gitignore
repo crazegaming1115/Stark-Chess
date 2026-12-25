@@ -10,5 +10,6 @@ build/
 DerivedData/
 .DS_Store
 .stark-spec.yml
+__pycache__/
 
 Web/engine.js

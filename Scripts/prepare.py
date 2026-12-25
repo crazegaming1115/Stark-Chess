@@ -44,8 +44,37 @@ def derive_bundle(profile):
     return bundle
 
 
-def write_spec(signed):
+def personal_spec(spec):
+    """Build a separate development app, leaving the Wi-Fi target untouched."""
+    with open('Info.plist', 'rb') as f:
+        info = plistlib.load(f)
+    info.pop('NSLocalNetworkUsageDescription', None)
+    info.pop('NSBonjourServices', None)
+    info['UIBackgroundModes'] = ['bluetooth-central', 'bluetooth-peripheral', 'external-accessory']
+    info['UISupportedExternalAccessoryProtocols'] = ['com.meta.ar.wearable']
+    info['CFBundleDisplayName'] = 'Stark Chess BT'
+    # Developer Mode registration. No Apple or Meta credentials go in this package.
+    info['MWDAT'].update(MetaAppID='0', ClientToken='', TeamID='')
+    output = Path('build/Info-Bluetooth.plist')
+    output.parent.mkdir(exist_ok=True)
+    output.write_bytes(plistlib.dumps(info))
+    for original, replacement in [
+        ('INFOPLIST_FILE: Info.plist', 'INFOPLIST_FILE: build/Info-Bluetooth.plist'),
+        ('CODE_SIGN_ENTITLEMENTS: StarkChess.entitlements',
+         'SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) STARK_BLUETOOTH"'),
+        ('org.example.starkchess.preview', 'com.crazegaming1115.starkchess.bt'),
+    ]:
+        check(spec.count(original) == 1, 'Project setting changed: ' + original)
+        spec = spec.replace(original, replacement)
+    check('CODE_SIGN_ENTITLEMENTS' not in spec, 'Unexpected entitlements in personal project.')
+    return spec
+
+
+def write_spec(signed, bluetooth=False):
+    check(not (signed and bluetooth), 'Bluetooth testing and TestFlight are separate builds.')
     spec = Path('project.yml').read_text()
+    if bluetooth:
+        spec = personal_spec(spec)
     if signed:
         profile_path = os.environ.get('STARK_PROFILE_PATH')
         check(profile_path and Path(profile_path).is_file(), 'Codemagic did not supply the stark_profile file.')
@@ -61,6 +90,6 @@ def write_spec(signed):
 
 
 if __name__ == '__main__':
-    check(sys.argv[1:] in (['check'], ['signed']), 'Send check or signed to prepare.py.')
+    check(sys.argv[1:] in (['check'], ['signed'], ['bluetooth']), 'Choose check, signed or bluetooth.')
     validate_tree()
-    write_spec(sys.argv[1] == 'signed')
+    write_spec(sys.argv[1] == 'signed', sys.argv[1] == 'bluetooth')

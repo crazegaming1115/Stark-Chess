@@ -186,7 +186,11 @@ final class GlassesFeed: ObservableObject {
         let selector = AutoDeviceSelector(wearables: kit)
         self.selector = selector
         status("Finding your glasses. Put them on and leave Bluetooth on.", true)
+        #if STARK_BLUETOOTH
+        timeout(id, seconds: 30, reason: "No response. Check that your glasses are connected in iPhone Bluetooth settings and Meta AI.")
+        #else
         timeout(id, seconds: 30, reason: "No camera response. Check Bluetooth and Wi-Fi, then try again.")
+        #endif
         operation = Task { [weak self] in
             do {
                 for _ in 0..<60 {
@@ -252,7 +256,13 @@ final class GlassesFeed: ObservableObject {
             stop("Session ended. Start again when the app is open.")
             return
         }
+        // DAT picks the transport from the target's Info.plist. The personal
+        // Bluetooth Classic build requests fewer pixels on its narrower link.
+        #if STARK_BLUETOOTH
+        let config = StreamConfiguration(videoCodec: .raw, resolution: .medium, frameRate: 2)
+        #else
         let config = StreamConfiguration(videoCodec: .raw, resolution: .high, frameRate: 2)
+        #endif
         do {
             guard let deviceCamera = try session.addCamera(config: config) else {
                 stop("The camera is busy. Close other camera apps and try again.")
@@ -283,8 +293,13 @@ final class GlassesFeed: ObservableObject {
             stream.videoFramePublisher.listen { [weak self] frame in
                 Task { @MainActor in await self?.send(frame, id: id) }
             }.store(in: tokens)
+            #if STARK_BLUETOOTH
+            status("Opening the glasses camera over Bluetooth. Keep your iPhone nearby.", true)
+            timeout(id, seconds: 55, reason: "No Bluetooth video. Reconnect your glasses in iPhone Settings and try again, or use the phone camera.")
+            #else
             status("Joining the glasses network. Allow Local Network and Wi-Fi if asked.", true)
             timeout(id, seconds: 55, reason: "No video. Allow Local Network, join the glasses’ Wi-Fi and retry.")
+            #endif
             stream.start()
         } catch {
             stop(error.localizedDescription)

@@ -15,12 +15,17 @@ if ! command -v xcodegen >/dev/null; then
     HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
 fi
 xcodegen generate --spec .stark-spec.yml
-if [ "$mode" = check ]; then
+if [ "$mode" = check ] || [ "$mode" = bluetooth ]; then
     xcodebuild -project StarkChess.xcodeproj -scheme StarkChess -configuration Release \
         -destination 'generic/platform=iOS' -derivedDataPath build/DerivedData \
         CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
-    test -s build/DerivedData/Build/Products/Release-iphoneos/StarkChess.app/Web/index.html
-    echo 'Unsigned device build complete. A private TestFlight build still requires signing.'
+    app=build/DerivedData/Build/Products/Release-iphoneos/StarkChess.app
+    test -s "$app/Web/index.html"
+    if [ "$mode" = bluetooth ]; then
+        python3 Scripts/package_bluetooth.py "$app"
+    else
+        echo 'Unsigned device build complete. A private TestFlight build still requires signing.'
+    fi
 else
     xcode-project use-profiles --custom-export-options='{"testFlightInternalTestingOnly": true}'
     xcode-project build-ipa --project StarkChess.xcodeproj --scheme StarkChess

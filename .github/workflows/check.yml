@@ -21,3 +21,9 @@ jobs:
             cd source
           fi
           bash Scripts/cloud-build.sh check
+      - name: Verify personal Bluetooth build and local signing archive
+        if: hashFiles('Tests/personal.py') != ''
+        run: |
+          set -euo pipefail
+          python3 Tests/personal.py
+          bash Scripts/cloud-build.sh bluetooth

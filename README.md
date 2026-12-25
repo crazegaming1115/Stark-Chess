@@ -2,9 +2,11 @@
 
 A chess practice board for iPhone with local Stockfish 18 Lite analysis, spoken hints and experimental camera tracking. Use it for solo practice, postgame study or coaching sessions where everyone agrees to use an engine.
 
-**[iPhone setup and TestFlight guide](iPhone-Setup.md)** · [Cloud build status](https://github.com/crazegaming1115/Stark-Chess/actions) · [Third-party credits](Web/credits.txt)
+**[Windows and iPhone with a free Apple account](Bluetooth-Setup.md)** · [Wi-Fi and TestFlight](iPhone-Setup.md) · [Cloud build status](https://github.com/crazegaming1115/Stark-Chess/actions) · [Third-party credits](Web/credits.txt)
 
 The iOS app can request a direct video feed from paired Ray-Ban Meta glasses via Meta’s Device Access Toolkit. The web version can use a phone camera or imported photos. Safari does not connect directly to the glasses camera. The physical camera integration needs testing on your devices.
+
+For personal Bluetooth testing, choose **3 - Bluetooth personal test** in Codemagic. The unsigned IPA requires local signing and a compatible computer. The first workflow only checks compilation. The second is for paid Apple Developer teams using Wi-Fi and TestFlight.
 
 ## First practice session
 

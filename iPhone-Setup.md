@@ -1,4 +1,6 @@
-# Install Stark Chess on iPhone
+# Install Stark Chess on iPhone with TestFlight
+
+**Using a free Apple account?** Follow the [personal Bluetooth test guide](Bluetooth-Setup.md) instead. The steps below are for Wi-Fi streaming via TestFlight.
 
 This is a prototype for solo practice or training with a consenting partner. A cloud Mac compiles the iPhone app. Your iPhone runs the chess engine. You can use Safari to manage the accounts below. If a control is missing, open Safari’s page menu and choose **Request Desktop Website**.
 
