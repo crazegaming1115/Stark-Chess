@@ -31,6 +31,8 @@ final class GlassesFeed: ObservableObject {
     private var kit: (any WearablesInterface)?
     private var configurationError: String?
     private let speech = AVSpeechSynthesizer()
+    private var voiceRoute: String?
+    private var voiceChanges: AnyCancellable?
 
     // Each attempt has its own identity. A late response from a stopped session
     // must never reopen the camera or post old frames into a new session.
@@ -48,6 +50,18 @@ final class GlassesFeed: ObservableObject {
     private var failures = 0
 
     init() {
+        speech.usesApplicationAudioSession = true
+        voiceChanges = NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
+            .merge(with: NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification))
+            .sink { [weak self] note in
+                let interrupted = note.name == AVAudioSession.interruptionNotification
+                Task { @MainActor in
+                    guard let self, let route = self.voiceRoute else { return }
+                    if interrupted || self.listeningDevice()?.uid != route {
+                        self.disableVoice("Audio changed. Select your glasses again to hear moves.")
+                    }
+                }
+            }
         do {
             try Wearables.configure()
             kit = Wearables.shared
@@ -256,12 +270,12 @@ final class GlassesFeed: ObservableObject {
             stop("Session ended. Start again when the app is open.")
             return
         }
-        // DAT picks the transport from the target's Info.plist. The personal
-        // Bluetooth Classic build requests fewer pixels on its narrower link.
+        // Keep the live preview independent from the slower board scans.
+        // DAT picks the transport from the target's Info.plist.
         #if STARK_BLUETOOTH
-        let config = StreamConfiguration(videoCodec: .raw, resolution: .medium, frameRate: 2)
+        let config = StreamConfiguration(videoCodec: .raw, resolution: .medium, frameRate: 15)
         #else
-        let config = StreamConfiguration(videoCodec: .raw, resolution: .high, frameRate: 2)
+        let config = StreamConfiguration(videoCodec: .raw, resolution: .high, frameRate: 15)
         #endif
         do {
             guard let deviceCamera = try session.addCamera(config: config) else {
@@ -291,7 +305,11 @@ final class GlassesFeed: ObservableObject {
                 }
             }.store(in: tokens)
             stream.videoFramePublisher.listen { [weak self] frame in
-                Task { @MainActor in await self?.send(frame, id: id) }
+                let arrived = ProcessInfo.processInfo.systemUptime
+                Task { @MainActor in
+                    guard ProcessInfo.processInfo.systemUptime - arrived < 0.2 else { return }
+                    await self?.send(frame, id: id)
+                }
             }.store(in: tokens)
             #if STARK_BLUETOOTH
             status("Opening the glasses camera over Bluetooth. Keep your iPhone nearby.", true)
@@ -313,7 +331,9 @@ final class GlassesFeed: ObservableObject {
         encoding = true
         defer { if attempt == id { encoding = false } }
         let jpeg = await Task.detached(priority: .userInitiated) {
-            frame.makeUIImage()?.jpegData(compressionQuality: 0.87)?.base64EncodedString()
+            autoreleasepool {
+                frame.makeUIImage()?.jpegData(compressionQuality: 0.82)?.base64EncodedString()
+            }
         }.value
         guard attempt == id, UIApplication.shared.applicationState == .active else { return }
         guard let jpeg else {
@@ -328,7 +348,9 @@ final class GlassesFeed: ObservableObject {
     private func deliver(_ jpeg: String, id: UUID) async {
         guard attempt == id, let web, UIApplication.shared.applicationState == .active else { return }
         do {
-            _ = try await web.callAsyncJavaScript("window.starkFrame(image);",
+            // Await the page's decode as well as the native conversion. Busy
+            // sessions drop incoming frames, so a slow phone never builds a queue.
+            _ = try await web.callAsyncJavaScript("return await window.starkFrame(image);",
                 arguments: ["image": "data:image/jpeg;base64," + jpeg], in: nil, contentWorld: .page)
             guard attempt == id else { return }
             if !receivedFrame {
@@ -389,17 +411,76 @@ final class GlassesFeed: ObservableObject {
             completionHandler: nil)
     }
 
-    func speak(_ text: String) {
+    private func listeningDevice() -> AVAudioSessionPortDescription? {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        guard outputs.count == 1, let output = outputs.first else { return nil }
+        switch output.portType {
+        case .headphones, .bluetoothA2DP, .bluetoothLE: return output
+        default: return nil
+        }
+    }
+
+    private func voiceStatus(_ state: String, _ message: String) {
+        web?.callAsyncJavaScript("window.starkOutput?.(state, message);",
+            arguments: ["state": state, "message": message], in: nil, in: .page,
+            completionHandler: nil)
+    }
+
+    // The phone never chooses a new device on the user's behalf. Keep the
+    // selected port only in memory and ask again when the route changes.
+    private var proposedRoute: String?
+
+    func prepareVoice() {
+        guard UIApplication.shared.applicationState == .active else { return }
+        speech.stopSpeaking(at: .immediate)
+        voiceRoute = nil
+        proposedRoute = nil
+        let audio = AVAudioSession.sharedInstance()
+        do {
+            try audio.setCategory(.playback, mode: .spokenAudio, options: [.mixWithOthers])
+            try audio.setActive(true)
+        } catch {
+            disableVoice("Could not start audio. Check the output in Control Center.")
+            return
+        }
+        guard let output = listeningDevice() else {
+            disableVoice("Choose your glasses or headphones in Control Center, then tap Voice again.")
+            return
+        }
+        proposedRoute = output.uid
+        voiceStatus("choose", output.portName)
+    }
+
+    func enableVoice() {
+        guard let proposedRoute, let output = listeningDevice(), output.uid == proposedRoute,
+              UIApplication.shared.applicationState == .active else {
+            disableVoice("Audio changed. Select your glasses again.")
+            return
+        }
+        voiceRoute = proposedRoute
+        self.proposedRoute = nil
+        voiceStatus("ready", output.portName)
+    }
+
+    func disableVoice(_ reason: String = "") {
+        voiceRoute = nil
+        proposedRoute = nil
+        speech.stopSpeaking(at: .immediate)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        voiceStatus("off", reason)
+    }
+
+    func speak(_ text: String, volume: Float) {
         speech.stopSpeaking(at: .immediate)
         guard !text.isEmpty, UIApplication.shared.applicationState == .active else { return }
-        // Playback uses the user's current iOS output, including paired A2DP
-        // glasses. It doesn't open the HFP microphone or force a route.
-        let audio = AVAudioSession.sharedInstance()
-        try? audio.setCategory(.playback, mode: .spokenAudio, options: [.mixWithOthers])
-        try? audio.setActive(true)
-        let phrase = AVSpeechUtterance(string: String(text.prefix(320)))
+        guard let route = voiceRoute, listeningDevice()?.uid == route else {
+            disableVoice("Voice paused. Select your glasses again.")
+            return
+        }
+        let phrase = AVSpeechUtterance(string: String(text.prefix(90)))
         phrase.voice = AVSpeechSynthesisVoice(language: "en-US")
-        phrase.rate = 0.46
+        phrase.rate = 0.45
+        phrase.volume = min(0.5, max(0, volume))
         speech.speak(phrase)
     }
 }

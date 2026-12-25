@@ -3,8 +3,6 @@
 // controlled noise. No browser, camera, npm packages or engine needed.
 const assert = require('node:assert/strict');
 const {resolve} = require('node:path');
-require(process.argv[2] ? resolve(process.argv[2]) : '../Web/vision.js');
-const {sample,detect} = globalThis.Vision;
 
 const files = 'abcdefgh';
 const opening = {};
@@ -58,6 +56,13 @@ function camera(board,options={}) {
   }
   return {frame:{width,height,data},corners};
 }
+// The bridge test feeds these same simulated camera pixels through the app.
+if (require.main !== module) {
+  module.exports = {camera};
+  return;
+}
+require(process.argv[2] ? resolve(process.argv[2]) : '../Web/vision.js');
+const {sample,detect} = globalThis.Vision;
 function capture(board, options, corners) {
   const pic=camera(board,options);
   return sample(pic.frame, corners || pic.corners);

@@ -1,63 +1,121 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0d161e"><meta name="apple-mobile-web-app-capable" content="yes">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d161b">
+<meta name="apple-mobile-web-app-capable" content="yes">
 <title>Stark Chess</title>
 <link rel="icon" href="knight.svg"><link rel="apple-touch-icon" href="icon.png">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<svg style="position:absolute;width:0;height:0" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs id="pieces"></defs></svg>
-<header><div class="brand"><img src="knight.svg" alt="">Stark <b>Chess</b></div>
-<div class="tools"><button id="sound" aria-label="Turn on spoken hints"></button><button id="guide" title="How to practice" aria-label="Guide" data-icon="CircleHelp"></button></div></header>
-<main>
-<section class="play">
-<div class="bar">
- <div class="tabs"><button class="active" id="onBoard" data-icon="Grid2X2">Board</button><button id="onCam" data-icon="ScanLine">Camera</button></div>
- <button class="new" id="new" data-icon="Plus">New game</button>
-</div>
-<div id="stage">
- <div id="surface">
- <div id="board" aria-label="Chessboard"></div>
- <svg viewBox="0 0 800 800" id="mark" aria-hidden="true"></svg>
- </div>
- <div id="camera" hidden>
-  <video id="video" muted playsinline autoplay hidden></video>
-  <div id="intro"><i data-icon="ScanLine"></i><h2>Follow a real board</h2>
-  <p id="camdesc">Set your phone above the board so all 64 squares are visible. Match the pieces to the Board tab before starting.</p>
-  <div class="buttons"><button class="primary" id="start" data-icon="Camera">Start camera</button><button class="primary" id="glasses" data-icon="Glasses" hidden>Connect glasses</button>
-  <button id="photo" data-icon="ImagePlus">Use a photo</button></div>
-  <input type="file" id="file" accept="image/*" hidden><p id="error" role="status"></p></div>
-  <div id="view" hidden>
-   <div class="capture"><canvas id="frame" width="640" height="480"></canvas><canvas id="overlay" width="640" height="480"></canvas></div>
-   <div class="camPanel"><p id="instruction" role="status"></p><div id="camTools" class="buttons"></div></div>
+<svg class="defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs id="pieces"></defs></svg>
+<header>
+ <div class="head">
+  <div class="brand"><img src="knight.svg" alt=""><span>Stark <b>Chess</b></span></div>
+  <nav aria-label="Main">
+   <button class="active" id="onBoard" data-icon="Grid2X2">Board</button>
+   <button id="onCam" data-icon="ScanLine">Camera</button>
+   <button id="practice" data-icon="Target">Practice</button>
+   <button id="library" data-icon="History">Library</button>
+  </nav>
+  <div class="tools">
+   <button id="sound" aria-label="Turn on spoken moves"></button>
+   <button id="prefs" title="Settings" aria-label="Settings" data-icon="SlidersHorizontal"></button>
   </div>
  </div>
-</div>
-<div class="strip"><div id="turn"></div><div class="tools">
- <button id="undo" aria-label="Undo last move" title="Undo" data-icon="Undo2"></button>
- <button id="flip" aria-label="Flip board" title="Flip board" data-icon="FlipVertical2"></button>
- <button id="setup" aria-label="Set position" title="Set position" data-icon="SquarePen"></button>
-</div></div>
-</section>
-<aside>
-<section id="coach" class="card">
- <div class="top"><div class="kicker"><i data-icon="AudioLines"></i>Coach</div><button id="prefs" aria-label="Coach settings" title="Coach settings" data-icon="SlidersHorizontal"></button></div>
- <div id="advice" aria-live="polite"></div>
- <div class="buttons"><button id="hint" class="primary" data-icon="Lightbulb">Show hint</button><button id="repeat" aria-label="Speak this hint" data-icon="Volume2" hidden></button></div>
- <div class="engine"><span id="lamp"></span><span id="engineState" role="status">Loading Stockfish 18</span><span id="depth"></span></div>
-</section>
-<section class="card history">
- <div class="top"><h2>Moves</h2><button id="copy" aria-label="Copy game as PGN" title="Copy PGN" data-icon="Clipboard"></button></div>
- <div id="log"></div>
-</section>
-<div class="foot"><span>Practice &amp; agreed coaching only</span><button id="about">Credits</button></div>
-</aside>
+</header>
+<main>
+ <div id="workspace">
+  <section class="play">
+   <div class="bar">
+    <div id="turn"></div>
+    <div class="tools">
+     <button id="flip" aria-label="Flip board" title="Flip board" data-icon="FlipVertical2"></button>
+     <button id="new" data-icon="Plus">New game</button>
+    </div>
+   </div>
+   <div id="stage">
+    <div id="surface">
+     <div id="board" aria-label="Interactive chessboard"></div>
+     <svg viewBox="0 0 800 800" id="mark" aria-hidden="true"></svg>
+    </div>
+    <div id="camera" hidden>
+     <video id="video" muted playsinline autoplay hidden></video>
+     <div id="intro">
+      <div class="lens"><i data-icon="Glasses"></i></div>
+      <h2>Follow a real board</h2>
+      <p id="camdesc">Keep the entire board in view.</p>
+      <div class="buttons cameraSources">
+       <button class="primary" id="glasses" data-icon="Glasses" hidden>Connect glasses</button>
+       <button class="primary" id="start" data-icon="Camera">Start camera</button>
+       <button id="photo" data-icon="ImagePlus">Use a photo</button>
+      </div>
+      <label class="setting cameraToggle" for="handsfree">Auto-confirm clear moves<input type="checkbox" id="handsfree"></label>
+      <input type="file" id="file" accept="image/*" hidden><p id="error" role="status"></p>
+      <small>Processed on this device. Get permission from everyone in view.</small>
+     </div>
+     <div id="view" hidden>
+      <div class="capture"><canvas id="frame" width="640" height="480"></canvas><canvas id="overlay" width="640" height="480"></canvas></div>
+      <div class="camPanel">
+       <div class="camStatus"><span id="trackingLabel"></span><span id="previewRate" hidden></span></div>
+       <p id="instruction" role="status"></p>
+       <div id="camTools" class="buttons"></div>
+      </div>
+     </div>
+    </div>
+   </div>
+   <div class="strip" id="timeline">
+    <button id="setup" aria-label="Load position or game" title="FEN or PGN" data-icon="SquarePen"></button>
+    <div class="timelineControls">
+     <button id="first" aria-label="Go to first position" title="First position" data-icon="First"></button>
+     <button id="undo" aria-label="Previous move" title="Previous move" data-icon="Back"></button>
+     <span id="plyCount"></span>
+     <button id="redo" aria-label="Next move" title="Next move" data-icon="ChevronRight"></button>
+     <button id="last" aria-label="Go to last position" title="Last position" data-icon="Last"></button>
+    </div>
+    <button id="save" aria-label="Save game" title="Save game" data-icon="Bookmark"></button>
+   </div>
+  </section>
+  <aside>
+   <section id="coach" class="card">
+    <div class="top">
+     <div class="kicker"><i data-icon="AudioLines"></i><span id="coachTitle">Best move</span></div>
+     <button id="speed" class="subtle" title="Search time" aria-label="Change analysis time"><span id="speedLabel">Balanced</span><i data-icon="ChevronDown"></i></button>
+    </div>
+    <div id="advice" aria-live="polite"></div>
+    <div class="buttons">
+     <button id="hint" class="primary" data-icon="Sparkles">Show best move</button>
+     <button id="repeat" aria-label="Repeat best move" title="Repeat best move" data-icon="Volume2" hidden></button>
+    </div>
+    <div class="engine"><span id="lamp"></span><span id="engineState" role="status">Loading Stockfish 18</span><span id="depth"></span></div>
+    <div id="analysis" hidden>
+     <button class="expand" id="compare" aria-expanded="false" data-icon="ListOrdered">Compare moves <i data-icon="ChevronDown"></i></button>
+     <div id="variations" hidden></div>
+    </div>
+   </section>
+   <section class="card history" id="historyCard">
+    <div class="top"><h2>Moves</h2><span id="opening"></span><button id="copy" aria-label="Copy game as PGN" title="Copy PGN" data-icon="Clipboard"></button></div>
+    <div id="log"></div>
+   </section>
+   <button class="card daily" id="daily"><span id="dailyDiagram"></span><span class="dailyText"><span class="eyebrow">Daily puzzle</span><strong id="dailyTitle"></strong><small id="dailySide"></small></span><i data-icon="ChevronRight"></i></button>
+   <div class="foot"><span>Solo practice &amp; agreed coaching</span><div><button id="guide">Guide</button><button id="about">Credits</button></div></div>
+  </aside>
+ </div>
+ <section id="collection" hidden>
+  <div class="collectionHead"><div><div class="eyebrow" id="sectionLabel"></div><h1 id="sectionTitle"></h1></div><button id="resume" class="subtle" data-icon="Back">Back to board</button></div>
+  <div id="sectionControls"></div>
+  <div id="items"></div>
+ </section>
 </main>
-<dialog id="modal"><div class="sheet"><div class="top"><h2 id="title"></h2><button id="close" aria-label="Close" data-icon="X"></button></div><div id="body"></div><div id="actions" class="buttons"></div></div></dialog>
+<dialog id="modal"><div class="sheet">
+ <div class="top"><h2 id="title"></h2><button id="close" aria-label="Close" data-icon="X"></button></div>
+ <div id="body"></div><div id="actions" class="buttons"></div>
+</div></dialog>
 <div id="toast" role="status" hidden></div>
 <script src="art.js"></script><script src="rules.js"></script><script src="vision.js"></script>
-<script src="coach.js"></script><script src="camera.js"></script><script src="engine.js" defer></script>
+<script src="tracking.js"></script><script src="studio.js"></script><script src="coach.js"></script>
+<script src="sessions.js"></script><script src="camera.js"></script><script src="engine.js" defer></script>
 </body>
 </html>

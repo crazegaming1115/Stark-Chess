@@ -66,10 +66,14 @@ final class PhonePreview: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastFrame >= 0.48, let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        lastFrame = now
+        guard now >= lastFrame, let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        // Track the next target time, allowing for slight capture jitter.
+        let interval = 1.0 / 15
+        lastFrame = max(lastFrame + interval, now + interval * 0.5)
         autoreleasepool {
-            let image = CIImage(cvPixelBuffer: pixelBuffer)
+            let source = CIImage(cvPixelBuffer: pixelBuffer)
+            let factor = min(1, 960 / max(source.extent.width, source.extent.height))
+            let image = source.transformed(by: CGAffineTransform(scaleX: factor, y: factor))
             if let jpeg = context.jpegRepresentation(of: image, colorSpace: colorSpace, options: [:]) {
                 onImage(jpeg.base64EncodedString())
             }

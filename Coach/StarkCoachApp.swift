@@ -130,6 +130,7 @@ private final class CoachBridge: NSObject, WKScriptMessageHandler, WKNavigationD
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        feed.disableVoice()
         feed.stop("Camera off.")
         load(in: webView)
     }
@@ -141,10 +142,13 @@ private final class CoachBridge: NSObject, WKScriptMessageHandler, WKNavigationD
             case "start": feed.start()
             case "startPhone": feed.startPhone()
             case "stop": feed.stop("Camera off.")
+            case "prepareVoice": feed.prepareVoice()
+            case "enableVoice": feed.enableVoice()
+            case "disableVoice": feed.disableVoice()
             default: break
             }
         } else if let payload = message.body as? [String: Any], let speech = payload["speak"] as? String {
-            feed.speak(speech)
+            feed.speak(speech, volume: (payload["volume"] as? NSNumber)?.floatValue ?? 0.12)
         }
     }
 }

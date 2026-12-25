@@ -1,60 +1,146 @@
 'use strict';
-const $=id=>document.getElementById(id), bridge=window.webkit?.messageHandlers?.coach;
-const files='abcdefgh', names={p:'Pawn',r:'Rook',n:'Knight',b:'Bishop',q:'Queen',k:'King'}, color=c=>c==='w'?'White':'Black';
-const svg=n=>'<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">'+icons[n]+'</svg>';
+const $=id=>document.getElementById(id),bridge=window.webkit?.messageHandlers?.coach;
+const files='abcdefgh',names={p:'Pawn',r:'Rook',n:'Knight',b:'Bishop',q:'Queen',k:'King'};
+const color=c=>c==='w'?'White':'Black',longMove=Studio.notation;
+Object.assign(icons,{
+ Back:'<path d="m15 6-6 6 6 6"/>',First:'<path d="M5 5v14m13-13-7 6 7 6"/>',
+ Last:'<path d="M19 5v14M6 6l7 6-7 6"/>',
+ Bookmark:'<path d="M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16l-7-4Z"/>',
+ Save:'<path d="M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16l-7-4Z" fill="currentColor"/>'
+});
+const svg=n=>'<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">'+(icons[n]||'')+'</svg>';
+function pieceIcon(p){return '<svg class="piece" viewBox="0 0 40 40" aria-hidden="true"><use href="#'+p.color+p.type+'"/></svg>'}
 document.querySelectorAll('[data-icon]').forEach(el=>el.insertAdjacentHTML('afterbegin',svg(el.dataset.icon)));
 function element(tag,cls,txt){const el=document.createElement(tag);if(cls)el.className=cls;if(txt!=null)el.textContent=txt;return el}
-function button(label,fn,primary){let b=element('button',primary?'primary':'',label);b.onclick=fn;return b}
-let saveData={};
-try{saveData=JSON.parse(localStorage.getItem('stark-v1')||'{}')}catch{}
-let game=new Chess(), initial=game.fen(), flip=false, selected=null, hintMove=null, hintText='', recent=[], busy=false;
-const settings={voice:false,auto:'off',autoMove:false,...saveData?.settings};
+function button(label,fn,primary=false){const b=element('button',primary?'primary':'',label);b.onclick=fn;return b}
+function read(key,fallback){try{return JSON.parse(localStorage.getItem(key))??fallback}catch{return fallback}}
+function write(key,data){try{localStorage.setItem(key,JSON.stringify(data));return true}catch{return false}}
+const standard=new Chess().fen(),priorGame=read('stark-v1',{});
+const speeds={fast:['Quick',350],balanced:['Balanced',850],deep:['Deep',2500]};
+const settings={auto:'off',autoMove:false,volume:.12,speed:'balanced',theme:'jade',...priorGame.settings,voice:false};
+if(!Object.hasOwn(speeds,settings.speed))settings.speed='balanced';
+if(!['jade','slate','oak'].includes(settings.theme))settings.theme='jade';
+if(!['off','w','b','both'].includes(settings.auto))settings.auto='off';
+settings.volume=Math.min(.5,Math.max(.01,Number(settings.volume)||.12));
+let game=new Chess(),initial=standard,flip=false,selected=null,hintMove=null,hintText='',recent=[],future=[],busy=false;
+let exercise=null,practiceOriginal=null,screen='board',activeLines=[],speechDevice='',confirmingVoice=false;
+let timer,activePage='board',practiceTab='mate';
 try{
- if(saveData?.initial){
-  game.load(saveData.initial);initial=game.fen();
-  for(const move of saveData.moves)game.move(move);
-  flip=!!saveData.flip;
+ if(priorGame.initial){
+  const moves=Array.isArray(priorGame.moves)?priorGame.moves:[];
+  const rest=Array.isArray(priorGame.future)?priorGame.future:[];
+  game=Studio.replay(priorGame.initial,moves);initial=priorGame.initial;flip=!!priorGame.flip;
+  if(rest.length){Studio.replay(initial,[...moves,...rest]);future=rest}
  }
-}catch{game.reset();initial=game.fen()}
-const longMove=m=>m.from+m.to+(m.promotion||'');
+}catch{game=new Chess();initial=standard;future=[]}
+const fullLine=()=>recent.map(longMove).concat(future);
+const snapshot=()=>({initial,moves:recent.map(longMove),future:future.slice(),flip});
 function save(){
- try{localStorage.setItem('stark-v1',JSON.stringify({settings,initial,moves:recent.map(longMove),flip}))}catch{}
+ const position=exercise&&practiceOriginal?practiceOriginal:snapshot();
+ return write('stark-v1',{...position,settings:{...settings,voice:false}})
 }
-let timer;
-function toast(msg){$('toast').textContent=msg;$('toast').hidden=false;clearTimeout(timer);timer=setTimeout(()=>$('toast').hidden=true,3000)}
+function toast(msg){
+ $('toast').textContent=msg;$('toast').hidden=false;
+ clearTimeout(timer);timer=setTimeout(()=>$('toast').hidden=true,3400)
+}
 function dialog(title,html,items=[]){
  $('title').textContent=title;$('body').innerHTML=html;$('actions').replaceChildren(...items);
- if(!$('modal').open)$('modal').showModal()
+ if(!$('modal').open)$('modal').showModal();
+ $('modal').scrollTop=0
 }
-const closeModal=()=>$('modal').close();
+function closeModal(){
+ if(confirmingVoice){confirmingVoice=false;bridge?.postMessage('disableVoice')}
+ if($('modal').open)$('modal').close()
+}
 $('close').onclick=closeModal;
-function speak(text){
- if(bridge){bridge.postMessage({speak:text});return}
- if(!('speechSynthesis' in window)){if(text)toast('Speech is unavailable in this browser.');return}
+$('modal').oncancel=e=>{e.preventDefault();closeModal()};
+function volume(){
+ const b=$('sound');b.classList.toggle('on',settings.voice);
+ b.innerHTML=svg(settings.voice?'Volume2':'VolumeX')+(settings.voice?'Voice on':'Voice off');
+ b.setAttribute('aria-label',settings.voice?'Mute spoken moves':'Enable spoken moves');
+ b.setAttribute('aria-pressed',settings.voice);
+ $('repeat').hidden=!settings.voice||!hintText||!!exercise;
+ $('handsfree').checked=!!settings.autoMove;
+ $('speedLabel').textContent=speeds[settings.speed][0];
+ document.body.dataset.theme=settings.theme
+}
+// Only the top engine move goes to speech. Other lines and position facts are visual.
+function stopVoice(){if(bridge)bridge.postMessage({speak:'',volume:0});else window.speechSynthesis?.cancel()}
+function speakBest(){
+ if(!settings.voice||!hintText||exercise||document.hidden)return;
+ if(bridge){bridge.postMessage({speak:hintText,volume:settings.volume});return}
+ if(!window.speechSynthesis)return;
  speechSynthesis.cancel();
- if(!text)return;
- const u=new SpeechSynthesisUtterance(text);u.lang='en-US';u.rate=.95;
- u.onerror=e=>{if(!['canceled','interrupted'].includes(e.error))toast('Tap the speaker beside the hint to play it.')};
+ const u=new SpeechSynthesisUtterance(hintText);u.lang='en-US';u.rate=.93;u.volume=settings.volume;
+ u.onerror=e=>{if(!['canceled','interrupted'].includes(e.error))toast('Speech unavailable. The best move is on screen.')};
  speechSynthesis.speak(u)
 }
-function volume(){
- let b=$('sound');b.classList.toggle('on',settings.voice);b.innerHTML=svg(settings.voice?'Volume2':'VolumeX')+(settings.voice?'Voice on':'Voice off');
- b.setAttribute('aria-label',settings.voice?'Turn off spoken hints':'Turn on spoken hints');b.setAttribute('aria-pressed',settings.voice)
+const slider=()=>'<label class="sliderLabel" for="quiet">Move volume <output id="quietVal"></output></label><input type="range" min="1" max="50" step="1" id="quiet"><p class="fine">Starts at 12%. Your device volume also affects loudness. Open speakers can be heard nearby.</p>';
+function wireVolume(){
+ $('quiet').value=Math.round(settings.volume*100);
+ $('quiet').oninput=()=>$('quietVal').textContent=$('quiet').value+'%';$('quiet').oninput()
 }
-$('sound').onclick=()=>{settings.voice=!settings.voice;volume();save();speak(settings.voice?hintText||'Voice hints on.':'')};
-$('repeat').onclick=()=>speak(hintText);
-$('prefs').onclick=()=>{
- dialog('Coach settings','<label for="auto">Show hints automatically</label><select id="auto"><option value="off">Only when I ask</option><option value="w">On White’s turn</option><option value="b">On Black’s turn</option><option value="both">For both sides</option></select><label class="setting" for="autoMove">Accept clear camera moves automatically<input type="checkbox" id="autoMove"></label><p>The camera must see the same legal move in three steady frames. Keep the board still. Use Undo if a piece is misread.</p><label class="setting" for="voice">Speak hints<input type="checkbox" id="voice"></label>',[button('Done',()=>{
-  const was=settings.voice;
-  settings.auto=$('auto').value;settings.autoMove=$('autoMove').checked;settings.voice=$('voice').checked;volume();save();closeModal();
-  if(was!==settings.voice)speak(settings.voice?hintText||'Voice hints on.':'');
-  autoHint()
- },true)]);
- $('auto').value=settings.auto;$('autoMove').checked=settings.autoMove;$('voice').checked=settings.voice
+function voiceChoice(name){
+ confirmingVoice=true;
+ dialog('Hear the best move','<p id="deviceName"></p><p>'+(bridge?'Confirm the selected output. Speech stops if the audio route changes.':'The browser cannot lock audio to one device. Check that headphones are selected. Browser speech can play on speakers if headphones disconnect.')+'</p>'+slider(),[
+  button('Cancel',closeModal),button(bridge?'Use this device':'Enable PC voice',()=>{
+   settings.volume=Number($('quiet').value)/100;confirmingVoice=false;closeModal();
+   if(bridge)bridge.postMessage('enableVoice');else window.starkOutput('ready',name)
+  },true)
+ ]);
+ $('deviceName').textContent=name;wireVolume()
+}
+window.starkOutput=(state,message)=>{
+ if(state==='choose'){voiceChoice(message);return}
+ settings.voice=state==='ready';speechDevice=settings.voice?message:'';
+ volume();save();
+ if(settings.voice){toast('Move audio on · '+Math.round(settings.volume*100)+'%');if(hintText)speakBest()}
+ else if(message)toast(message)
 };
-$('guide').onclick=()=>dialog('Practice with Stark',
- '<h3>Play a position</h3><p>Tap a piece, then a highlighted square. Enter both sides on the board or use the pencil to paste a FEN or PGN. Your position stays on this device.</p><h3>Get spoken hints</h3><p>Turn on Voice and tap Show hint. The coach settings let you request hints automatically for either side. To hear them through your glasses, choose them as the audio output in Control Center.</p><h3>Use a physical board</h3><p>Match your pieces to the digital board. Sit facing White or flip the board for Black. Open Camera, take a reference image and mark the four outer corners, starting at the top left and going clockwise. Make one move at a time and take your hand away.</p><p>'+(bridge?'Select Connect glasses to authorize the Meta camera. Keep this app in the foreground. Line up the corners again if you move your head.':'Safari can use the phone camera or photos imported from your glasses. A direct glasses feed requires the native app.')+'</p><p>Images are processed locally. Ask anyone in view before starting. Use hints for solo practice or agreed coaching only.</p>',[button('Got it',closeModal,true)]);
-$('about').onclick=()=>dialog('About Stark Chess','<p>Stockfish 18 Lite analyzes moves on this device. Chess.js checks the rules. The chess art by Cburnett and Rfc1394 was adapted by shaack and recolored here under CC BY-SA 3.0.</p><p><a href="credits.txt">Full credits and licenses</a></p><p><a href="https://github.com/nmrugg/stockfish.js/tree/v18.0.0">Stockfish.js source</a></p>');
+$('sound').onclick=()=>{
+ if(settings.voice){
+  settings.voice=false;speechDevice='';stopVoice();bridge?.postMessage('disableVoice');volume();save();return
+ }
+ if(bridge)bridge.postMessage('prepareVoice');
+ else if(window.speechSynthesis)voiceChoice('Current browser output');
+ else toast('Speech is unavailable here. Use the iPhone app.')
+};
+$('repeat').onclick=speakBest;
+$('handsfree').onchange=()=>{settings.autoMove=$('handsfree').checked;save()};
+function preferences(){
+ dialog('Settings','<label for="auto">Show best move automatically</label><select id="auto"><option value="off">Only when I ask</option><option value="w">When White is to move</option><option value="b">When Black is to move</option><option value="both">For both sides</option></select>'+
+ '<label class="setting" for="autoMove">Auto-confirm clear camera moves<input type="checkbox" id="autoMove"></label><p class="fine">Requires three matching scans. Promotions and uncertain moves always need your confirmation.</p>'+
+ '<label for="searchDepth">Search time</label><select id="searchDepth"><option value="fast">Quick · 0.35 seconds</option><option value="balanced">Balanced · 0.85 seconds</option><option value="deep">Deep · 2.5 seconds</option></select>'+
+ '<label for="boardTheme">Board color</label><select id="boardTheme"><option value="jade">Jade</option><option value="slate">Slate</option><option value="oak">Walnut</option></select>'+
+ slider()+'<p id="voiceDevice"></p><button id="settingsHelp" class="subtle">How to use Stark Chess</button>',[
+ button('Cancel',closeModal),button('Save settings',()=>{
+  const changed=settings.speed!==$('searchDepth').value;
+  settings.auto=$('auto').value;settings.autoMove=$('autoMove').checked;
+  settings.volume=Number($('quiet').value)/100;settings.speed=$('searchDepth').value;settings.theme=$('boardTheme').value;
+  closeModal();volume();save();
+  if(changed&&hintMove&&!exercise){clearResult();requestHint()}else autoHint()
+ },true)]);
+ $('auto').value=settings.auto;$('autoMove').checked=settings.autoMove;wireVolume();
+ $('searchDepth').value=settings.speed;$('boardTheme').value=settings.theme;
+ $('voiceDevice').textContent=settings.voice?'Speaking moves on '+speechDevice:'Voice is off. Use the speaker button to choose your output.';
+ $('settingsHelp').onclick=guide
+}
+$('prefs').onclick=preferences;
+$('speed').onclick=()=>{
+ dialog('Search time','<p>Longer searches give Stockfish more time to compare its top three choices.</p>',
+  Object.entries(speeds).map(([key,[label,ms]])=>button(label+' · '+ms/1000+'s',()=>{
+   closeModal();settings.speed=key;save();volume();if(hintMove&&!exercise){clearResult();requestHint()}
+  },key===settings.speed)))
+};
+function guide(){
+ dialog('Practice with Stark','<h3>Board</h3><p>Tap a piece and its destination, or drag the piece. Use the arrows to replay a game. Playing from an earlier position starts a new line and saves the old one in Library.</p>'+
+ '<h3>Voice</h3><p>Choose your glasses in iPhone Control Center, tap Voice, then confirm the output. Only the top move is spoken. Choose your side in Settings for automatic moves.</p>'+
+ '<h3>Camera</h3><p>Match the physical and digital positions. Flip the board if Black is closest. Show all 64 squares and tap Find board or mark each outer corner clockwise from the top left. Check the grid, then use the reference. Make one move at a time and lift your hand away.</p>'+
+ '<p>Images stay in memory. Ask everyone in view for permission. Use Stockfish only for solo practice or agreed coaching.</p>'+
+ '<h3>Practice &amp; Library</h3><p>Try a mate in one or learn an opening line without changing your game. The bookmark saves a game on this device. Use Copy PGN for a portable copy.</p>',[button('Done',closeModal,true)])
+}
+$('guide').onclick=guide;
+$('about').onclick=()=>dialog('Stark Chess 1.1','<p>Local analysis by Stockfish 18 Lite. Chess.js checks moves. Chess artwork by Cburnett and Rfc1394, adapted by shaack and recolored under CC BY-SA 3.0.</p><p><a href="credits.txt">Credits and licenses</a></p><p><a href="https://github.com/nmrugg/stockfish.js/tree/v18.0.0">Stockfish.js source</a></p>');
 function point(square){
  let x=files.indexOf(square[0]),y=8-Number(square[1]);if(flip){x=7-x;y=7-y}
  return [x*100+50,y*100+50]
@@ -62,64 +148,100 @@ function point(square){
 function arrow(m){
  if(!m){$('mark').innerHTML='';return}
  const [x,y]=point(m.from),[a,b]=point(m.to),len=Math.hypot(a-x,b-y),rot=Math.atan2(b-y,a-x)*180/Math.PI;
- $('mark').innerHTML='<g transform="translate('+x+' '+y+') rotate('+rot+')" opacity=".9" stroke="#483412" stroke-width="2" stroke-linejoin="round" fill="#ffbd46"><path d="M 10 -11 H '+(len-43)+' V -28 L '+(len-2)+' 0 L '+(len-43)+' 28 V 11 H 10 A 11 11 0 0 1 10 -11 Z"/></g>'
+ $('mark').innerHTML='<g transform="translate('+x+' '+y+') rotate('+rot+')" opacity=".92" stroke="#52330f" stroke-width="2" stroke-linejoin="round" fill="#ffbf57"><path d="M 16 -9 H '+(len-44)+' V -24 L '+(len-4)+' 0 L '+(len-44)+' 24 V 9 H 16 A 9 9 0 0 1 16 -9 Z"/></g>'
 }
 function draw(){
  const root=$('board'),targets=selected?game.moves({square:selected,verbose:true}).map(m=>m.to):[],check=game.inCheck(),last=recent.at(-1);
  const block=document.createDocumentFragment();
  for(let y=0;y<8;y++)for(let x=0;x<8;x++){
-  let s=files[flip?7-x:x]+(flip?y+1:8-y),p=game.get(s);
-  let b=element('button','sq'+((x+y)%2?' dark':'')+([last?.from,last?.to].includes(s)?' last':'')+(s===selected?' selected':'')+(targets.includes(s)?' target'+(p?' hit':''):'')+(check&&p?.type==='k'&&p.color===game.turn()?' check':''));
+  const s=files[flip?7-x:x]+(flip?y+1:8-y),p=game.get(s);
+  const b=element('button','sq'+((x+y)%2?' dark':'')+([last?.from,last?.to].includes(s)?' last':'')+(s===selected?' selected':'')+(targets.includes(s)?' target'+(p?' hit':''):'')+(check&&p?.type==='k'&&p.color===game.turn()?' check':''));
   b.dataset.sq=s;b.setAttribute('aria-label',s+(p?', '+color(p.color)+' '+names[p.type]:'')+(targets.includes(s)?', legal move':''));
-  if(p)b.innerHTML='<svg class="piece" viewBox="0 0 40 40" aria-hidden="true"><use href="#'+p.color+p.type+'"/></svg>';
+  if(p)b.innerHTML=pieceIcon(p);
   if(!x)b.append(element('span','rank',s[1]));if(y===7)b.append(element('span','file',s[0]));
   block.append(b)
  }
  root.replaceChildren(block);arrow(hintMove)
 }
-function gameEnd(){
- if(game.isCheckmate())return color(game.turn()==='w'?'b':'w')+' wins by checkmate';
- if(game.isStalemate())return 'Stalemate';
- if(game.isThreefoldRepetition())return 'Draw by repetition';
- if(game.isInsufficientMaterial())return 'Draw by material';
- return game.isDraw()?'Draw':''
+function gameEnd(g=game){
+ if(g.isCheckmate())return color(g.turn()==='w'?'b':'w')+' wins by checkmate';
+ if(g.isStalemate())return 'Stalemate';
+ if(g.isThreefoldRepetition())return 'Draw by repetition';
+ if(g.isInsufficientMaterial())return 'Draw by material';
+ return g.isDraw()?'Draw':''
 }
 function describe(title,copy){
  $('advice').replaceChildren(element('h2','',title),element('p','',copy))
 }
+function clearResult(){
+ hintMove=null;hintText='';activeLines=[];
+ $('analysis').hidden=true;$('variations').hidden=true;$('compare').setAttribute('aria-expanded','false');
+ $('repeat').hidden=true;$('depth').textContent='';$('coach').classList.remove('hasMove');
+ $('hint').innerHTML=svg('Sparkles')+'Show best move';$('hint').disabled=!!gameEnd();
+ $('coachTitle').textContent='Best move';$('speed').hidden=false;
+ const end=gameEnd();
+ if(end)describe(end,'Save the game or replay any position.');
+ else if(game.inCheck())describe(color(game.turn())+' is in check','Choose a legal response or run Stockfish.');
+ else if(future.length)describe('Move '+game.moveNumber(),'Review this position or play a different line.');
+ else if(!recent.length&&initial===standard)describe('Opening position','Play a move on the board or ask Stockfish.');
+ else describe(color(game.turn())+' to play',recent.length?color(recent.at(-1).color)+' played '+recent.at(-1).san+'.':'Custom position');
+ arrow(null);window.redrawCamera?.()
+}
 function render(){
- recent=game.history({verbose:true});selected=hintMove=null;hintText='';save();draw();volume();
+ recent=game.history({verbose:true});selected=null;clearResult();draw();volume();save();
  const end=gameEnd(),side=color(game.turn()),turn=$('turn');
  turn.replaceChildren(element('span','stone'+(game.turn()==='b'?' black':'')),document.createTextNode(end||side+' to move'+(game.inCheck()?' · Check':'')));
- $('undo').disabled=!recent.length;$('copy').disabled=!recent.length;
- $('hint').disabled=!!end;$('repeat').hidden=true;$('depth').textContent='';
- $('hint').innerHTML=svg('Lightbulb')+'Show hint';
- if(end)describe(end,'Start a new game or undo a move to study another line.');
- else if(game.inCheck())describe(side+' is in check','Look for a king move, a capture or a way to block the attack.');
- else if(!recent.length&&initial===new Chess().fen())describe('Find your first move','Tap a piece to see its legal moves, or ask Stockfish for a hint.');
- else describe('Find the next move',recent.length?color(recent.at(-1).color)+' played '+recent.at(-1).san+'. Look for checks, captures and threats.':'Compare the threats on both sides before you move.');
- const log=$('log');log.replaceChildren();
- if(!recent.length)log.innerHTML='<div class="empty">'+svg('History')+'Your moves will appear here</div>';
- let row;
- for(let m of recent){
+ $('undo').disabled=$('first').disabled=!recent.length;
+ $('redo').disabled=$('last').disabled=!future.length;
+ $('copy').disabled=!recent.length&&!future.length;
+ $('save').disabled=!recent.length&&!future.length&&initial===standard;
+ $('hint').disabled=!!end;
+ $('timeline').hidden=!!exercise;
+ $('new').innerHTML=svg(exercise?'X':'Plus')+(exercise?'Exit drill':'New game');
+ $('daily').hidden=!!exercise;$('historyCard').hidden=!!exercise;
+ $('workspace').classList.toggle('drilling',!!exercise);
+ if(exercise){renderExercise();return}
+ const all=fullLine(),log=$('log');log.replaceChildren();
+ $('plyCount').textContent=recent.length+' / '+all.length;
+ $('opening').textContent=initial===standard?Studio.opening(recent):'Custom';
+ if(!all.length)log.innerHTML='<div class="empty">'+svg('History')+'<span>Your moves will appear here</span></div>';
+ const futureMoves=[];
+ if(future.length){
+  const copy=new Chess(game.fen());for(const code of future)futureMoves.push(copy.move(code))
+ }
+ let row,selectedRow=0;
+ recent.concat(futureMoves).forEach((m,i)=>{
   if(!row||m.color==='w'){
    row=element('div','line');row.append(element('small','',m.before.split(' ')[5]+'.'),element('span','','…'),element('span'));log.append(row)
   }
-  const target=row.children[m.color==='w'?1:2];if(m===recent.at(-1))target.replaceChildren(element('b','',m.san));else target.textContent=m.san
- }
- log.scrollTop=log.scrollHeight;
- autoHint()
+  const target=row.children[m.color==='w'?1:2],jump=button(m.san,()=>seek(i+1));
+  jump.className=(i===recent.length-1?'current':i>=recent.length?'later':'');
+  jump.setAttribute('aria-label','Review '+color(m.color)+' '+m.san);
+  if(i===recent.length-1){jump.setAttribute('aria-current','step');selectedRow=row.offsetTop||0}
+  target.replaceChildren(jump)
+ });
+ log.scrollTop=future.length?Math.max(0,selectedRow-log.clientHeight/2):log.scrollHeight;
+ syncBookmark();autoHint()
+}
+function seek(n){
+ const all=fullLine();
+ if(exercise||n<0||n>all.length||n===recent.length)return;
+ window.closeCamera();cancelHint();game=Studio.replay(initial,all.slice(0,n));future=all.slice(n);render()
 }
 function move(m,after){
+ if(exercise)return attemptDrill(m);
+ if(future.length&&future[0]!==longMove(m))archiveCurrent(false);
  cancelHint();
  try{game.move(m)}catch{toast('That move is no longer legal.');return false}
- render();if(after)after();return true
+ if(future.length)future=future[0]===longMove(m)?future.slice(1):[];
+ render();if(after)after();if(game.isGameOver())archiveCurrent(false);
+ return true
 }
 function choosePromotion(list,after){
- dialog('Choose a promotion','<p>Which piece should replace the pawn?</p>',list.map(m=>button(names[m.promotion],()=>{closeModal();move(m,after)},m.promotion==='q')))
+ dialog('Promote the pawn','<p>Choose the piece to place on '+list[0].to+'.</p>',list.map(m=>button(names[m.promotion],()=>{closeModal();move(m,after)},m.promotion==='q')))
 }
-$('board').onclick=e=>{
- const s=e.target.closest('.sq')?.dataset.sq;if(!s||game.isGameOver())return;
+function playSquare(s){
+ if(!s||game.isGameOver()||exercise?.solved)return;
  if(selected===s)selected=null;
  else if(game.get(s)?.color===game.turn())selected=s;
  else if(selected){
@@ -128,38 +250,82 @@ $('board').onclick=e=>{
   if(list.length)return move(list[0]);selected=null
  }else if(game.get(s))toast(color(game.turn())+' to move');
  draw()
-};
-$('undo').onclick=()=>{if(!recent.length)return;window.closeCamera();cancelHint();game.undo();render()};
-$('flip').onclick=()=>{window.closeCamera();flip=!flip;save();draw()};
-function replacePosition(g,base){
- window.closeCamera();cancelHint();game=g;initial=base;closeModal();render()
 }
-$('new').onclick=()=>dialog('Start a new game?','<p>This resets your board and move list. Your voice and camera preferences stay the same.</p>',[button('Cancel',closeModal),button('New game',()=>{const g=new Chess();replacePosition(g,g.fen())},true)]);
+let drag=null,blockClickUntil=0;
+$('board').onclick=e=>{if(performance.now()>=blockClickUntil||e.detail===0)playSquare(e.target.closest('.sq')?.dataset.sq)};
+$('board').onpointerdown=e=>{
+ if(!e.isPrimary||e.button!==0||game.isGameOver()||exercise?.solved)return;
+ const b=e.target.closest('.sq'),s=b?.dataset.sq;
+ if(!s||game.get(s)?.color!==game.turn())return;
+ drag={id:e.pointerId,x:e.clientX,y:e.clientY,s,size:b.getBoundingClientRect().width}
+};
+$('board').onpointermove=e=>{
+ if(!drag||drag.id!==e.pointerId)return;
+ if(!drag.ghost){
+  if(Math.hypot(drag.x-e.clientX,drag.y-e.clientY)<7)return;
+  $('board').setPointerCapture(e.pointerId);selected=drag.s;draw();
+  drag.ghost=element('div','ghost');drag.ghost.innerHTML=pieceIcon(game.get(drag.s));
+  drag.ghost.style.width=drag.size+'px';document.body.append(drag.ghost);
+  $('board').querySelector('[data-sq="'+drag.s+'"]').classList.add('dragFrom')
+ }
+ drag.ghost.style.transform='translate('+(e.clientX-drag.size/2)+'px,'+(e.clientY-drag.size/2)+'px)'
+};
+function releaseDrag(e){
+ if(!drag||drag.id!==e.pointerId)return;
+ const prev=drag;drag=null;if(!prev.ghost)return;
+ prev.ghost.remove();blockClickUntil=performance.now()+350;
+ const target=e.type==='pointerup'?document.elementFromPoint(e.clientX,e.clientY)?.closest('.sq')?.dataset.sq:null;
+ if(target&&target!==prev.s)playSquare(target);
+ else{selected=null;draw()}
+}
+$('board').onpointerup=$('board').onpointercancel=$('board').onlostpointercapture=releaseDrag;
+$('undo').onclick=()=>{if(!window.cameraUndo?.())seek(recent.length-1)};
+$('first').onclick=()=>seek(0);$('redo').onclick=()=>seek(recent.length+1);$('last').onclick=()=>seek(fullLine().length);
+$('flip').onclick=()=>{if(window.cameraLive?.())window.closeCamera();flip=!flip;save();draw();if(activePage==='camera')window.openCamera()};
+function replacePosition(g,base,rest=[],reverse=flip){
+ window.closeCamera();cancelHint();game=g;initial=base;future=rest;flip=reverse;closeModal();render()
+}
+$('new').onclick=()=>{
+ if(exercise){exitExercise();return}
+ const play=()=>{
+  archiveCurrent(false);const g=new Chess();replacePosition(g,g.fen(),[],false)
+ };
+ dialog('New game','<p>Your current moves will be saved to Library on this device.</p>',[
+  button('Cancel',closeModal),button('Start game',play,true)])
+};
 $('setup').onclick=()=>{
- dialog('Set position','<p>Paste a FEN position or a PGN game. This replaces the board and move history.</p><textarea id="fen" rows="4" spellcheck="false" autocapitalize="off" aria-label="FEN or PGN"></textarea><p id="invalid" role="status"></p>',[button('Copy FEN',()=>copyText(game.fen())),button('Load',()=>{
-  let value=$('fen').value.trim();if(!value){$('invalid').textContent='Enter a FEN position or a PGN game.';return}
+ dialog('Open a position','<p>Load a FEN position or paste a PGN game. Your existing moves stay in Library.</p><textarea id="fen" rows="4" spellcheck="false" autocapitalize="off" aria-label="FEN or PGN"></textarea><p id="invalid" role="status"></p>',[button('Copy FEN',()=>copyText(game.fen())),button('Load',()=>{
+  const value=$('fen').value.trim();
+  if(!value||value.length>200000){$('invalid').textContent='Paste a single FEN or PGN game.';return}
   try{
    const g=new Chess();
    if(value.split(/\s/)[0].split('/').length===8)g.load(value);
-   else {g.loadPgn(value);if(!g.history().length)throw Error('No moves')}
+   else{g.loadPgn(value);if(!g.history().length)throw Error('No moves')}
    const wk=g.findPiece({type:'k',color:'w'})[0],bk=g.findPiece({type:'k',color:'b'})[0];
    if(!wk||!bk||g.isAttacked(g.turn()==='w'?bk:wk,g.turn()))throw Error('Impossible position');
-   replacePosition(g,g.history({verbose:true})[0]?.before||g.fen())
+   archiveCurrent(false);replacePosition(g,g.history({verbose:true})[0]?.before||g.fen())
   }catch{$('invalid').textContent='Check the pieces, turn and move notation. The position could not be loaded.'}
  },true)]);
  $('fen').value=game.fen();$('fen').onfocus=()=>$('fen').select()
 };
-
 async function copyText(t){
  try{await navigator.clipboard.writeText(t);toast('Copied')}
  catch{dialog('Select and copy','<textarea readonly rows="5" id="textCopy"></textarea>');$('textCopy').value=t;$('textCopy').select()}
 }
-$('copy').onclick=()=>copyText(game.pgn());
-let worker,ready=false,job=null,pending=null,lastInfo={},timeoutId;
-function engineStatus(t,on){$('engineState').textContent=t;$('lamp').classList.toggle('ready',!!on)}
+$('copy').onclick=()=>copyText(Studio.replay(initial,fullLine()).pgn());
+window.addEventListener('keydown',e=>{
+ if($('modal').open||exercise||activePage!=='board'||e.altKey||e.ctrlKey||e.metaKey||['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName))return;
+ if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();seek(recent.length+(e.key==='ArrowLeft'?-1:1))}
+ if(e.key==='Escape'){selected=null;draw()}
+});
+let worker,ready=false,job=null,pending=null,timeoutId,workerURL='';
+function engineStatus(text,on){$('engineState').textContent=text;$('lamp').classList.toggle('ready',!!on)}
+function releaseURL(){if(workerURL){URL.revokeObjectURL(workerURL);workerURL=''}}
 function recover(){
- clearTimeout(timeoutId);worker?.terminate();worker=null;job=null;ready=false;busy=false;pending=null;
- engineStatus('Stockfish unavailable',false);$('hint').disabled=game.isGameOver();$('hint').innerHTML=svg('RotateCw')+'Retry engine';
+ clearTimeout(timeoutId);worker?.terminate();worker=null;releaseURL();job=null;ready=false;busy=false;pending=null;
+ engineStatus('Stockfish unavailable',false);
+ if(exercise)return;
+ $('hint').disabled=game.isGameOver();$('hint').innerHTML=svg('RotateCw')+'Retry engine';
  describe('Engine paused','Try again or reload the page. You can keep playing on the board.')
 }
 function boot(){
@@ -167,21 +333,31 @@ function boot(){
  engineStatus('Loading Stockfish 18',false);
  if(!window.StarkEngine)return recover();
  try{
-  const url=URL.createObjectURL(new Blob([window.StarkEngine],{type:'text/javascript'}));
-  worker=new Worker(url);worker.onerror=()=>{URL.revokeObjectURL(url);recover()};
+  workerURL=URL.createObjectURL(new Blob([window.StarkEngine],{type:'text/javascript'}));
+  const instance=worker=new Worker(workerURL);
+  instance.onerror=()=>{if(worker===instance)recover()};
   timeoutId=setTimeout(recover,20000);
   worker.onmessage=({data})=>{
-   if(typeof data!=='string')return;
-   if(data==='uciok'){worker.postMessage('setoption name Hash value 16');worker.postMessage('isready')}
-   if(data==='readyok'){
-    URL.revokeObjectURL(url);clearTimeout(timeoutId);ready=true;engineStatus('Stockfish 18 Lite',true);pump();return
+   if(typeof data!=='string'||worker!==instance)return;
+   if(data==='uciok'){
+    worker.postMessage('setoption name Hash value 16');
+    worker.postMessage('setoption name MultiPV value 3');
+    worker.postMessage('isready')
    }
-   if(data.startsWith('info depth ')&&job){
-    const fields=data.split(' ');if(fields.includes('pv'))lastInfo={depth:fields[2],pv:fields.slice(fields.indexOf('pv')+1,fields.indexOf('pv')+5)};
+   if(data==='readyok'){
+    releaseURL();clearTimeout(timeoutId);ready=true;engineStatus('Stockfish 18 Lite',true);pump();return
+   }
+   if(data.startsWith('info depth ')&&job&&!job.cancel){
+    const info=Studio.parseInfo(data);
+    if(info&&info.rank<=3){
+     job.records.set(info.depth+':'+info.rank,info);
+     if(info.rank===1)$('depth').textContent='Depth '+info.depth
+    }
    }
    if(data.startsWith('bestmove ')&&job){
     clearTimeout(timeoutId);const done=job;job=null;
-    if(!done.cancel&&done.fen===game.fen())result(data.split(' ')[1],lastInfo);
+    if(!done.cancel&&done.fen===game.fen()&&!exercise&&['board','camera'].includes(activePage))
+     result(data.split(' ')[1],done.records);
     pump()
    }
   };
@@ -190,47 +366,59 @@ function boot(){
 }
 function pump(){
  if(!pending||!ready||job)return;
- job=pending;pending=null;lastInfo={};
- worker.postMessage('position fen '+initial+(recent.length?' moves '+recent.map(longMove).join(' '):''));
- worker.postMessage('go movetime 650');timeoutId=setTimeout(recover,12000)
+ job=pending;pending=null;
+ worker.postMessage('position fen '+job.start+(job.moves?' moves '+job.moves:''));
+ worker.postMessage('go movetime '+job.ms);timeoutId=setTimeout(recover,15000)
 }
 function cancelHint(){
- if(job&&!job.cancel){job.cancel=true;worker.postMessage('stop')}
+ if(job&&!job.cancel){job.cancel=true;worker?.postMessage('stop')}
  pending=null;busy=false;
- if(hintText)speak('')
+ if(hintText&&settings.voice)stopVoice()
 }
 function autoHint(){
- if(!game.isGameOver()&&!hintMove&&!busy&&[game.turn(),'both'].includes(settings.auto))requestHint()
+ if(!exercise&&!future.length&&['board','camera'].includes(activePage)&&!game.isGameOver()&&!hintMove&&!busy&&[game.turn(),'both'].includes(settings.auto))requestHint()
 }
 function requestHint(){
+ if(exercise){exerciseButton();return}
  if(busy||game.isGameOver())return;
- if(hintMove){if(settings.voice)speak('');renderWithoutAuto();return}
- pending={fen:game.fen()};busy=true;
- $('hint').disabled=true;$('hint').innerHTML=svg('AudioLines')+'Analyzing…';
+ if(hintMove){if(settings.voice)stopVoice();clearResult();return}
+ pending={fen:game.fen(),start:initial,moves:recent.map(longMove).join(' '),ms:speeds[settings.speed][1],records:new Map()};
+ busy=true;$('hint').disabled=true;$('hint').innerHTML=svg('AudioLines')+'Analyzing…';
  if(!worker&&document.readyState==='complete')boot();pump()
 }
-function renderWithoutAuto(){
- const current=settings.auto;settings.auto='off';render();settings.auto=current;save()
+function result(uci,records){
+ busy=false;activeLines=Studio.lines(game.fen(),uci,records);
+ if(!activeLines.length){recover();return}
+ const row=activeLines[0],m=row.move;hintMove=m;hintText=Studio.spoken(m);
+ const top=element('div','moveTitle'),piece=element('span','bestPiece');piece.innerHTML=pieceIcon({color:m.color,type:m.piece});
+ const label=element('div','bestLabel');
+ label.append(element('h2','',Studio.title(m)),element('p','notation',m.from+'  →  '+m.to+'   ·   '+m.san));
+ top.append(piece,label);
+ const score=element('span','score',row.score.value);score.title=row.score.description;
+ top.append(score);$('advice').replaceChildren(top);
+ const rail=element('div','rail'),part=element('span');
+ part.style.width=(row.score.fraction*100)+'%';rail.setAttribute('aria-label',row.score.description);rail.append(part);
+ $('advice').append(rail);$('coach').classList.add('hasMove');
+ $('hint').disabled=false;$('hint').innerHTML=svg('Eye')+'Hide move';$('repeat').hidden=!settings.voice;
+ $('depth').textContent=row.info.depth?'Depth '+row.info.depth:'';
+ $('analysis').hidden=false;showLines();arrow(m);window.redrawCamera?.();
+ if(settings.voice)speakBest()
 }
-function result(uci,info){
- busy=false;const m=game.moves({verbose:true}).find(m=>longMove(m)===uci);
- if(!m){recover();return}
- hintMove=m;const castle=m.flags.includes('k')?'kingside':m.flags.includes('q')?'queenside':'';
- let title=castle?'Castle '+castle:names[m.piece]+(m.captured?' takes ':' to ')+m.to;
- if(m.promotion)title+=' = '+m.promotion.toUpperCase();
- const say=s=>s[0].toUpperCase()+' '+s[1];
- hintText=color(m.color)+'. '+(castle?title:names[m.piece]+' from '+say(m.from)+(m.captured?', takes on ':', to ')+say(m.to)+(m.promotion?'. Promote to '+names[m.promotion]:''))+(m.san.endsWith('#')?'. Checkmate.':m.san.endsWith('+')?'. Check.':'.');
- const clone=new Chess(game.fen()),line=[];
- for(const u of info.pv||[uci]){
-  try{line.push(clone.move(u).san)}catch{break}
+function showLines(){
+ const root=$('variations');root.replaceChildren();
+ for(const [i,row] of activeLines.entries()){
+  const entry=element('div','optionLine'),line=element('div','optionTop');
+  const kind=i===0?'Best move':'Alternative '+i;
+  line.append(element('b','',row.move.san),element('span','',kind+(row.info.depth?' · Depth '+row.info.depth:'')),
+   element('strong','',row.score.value));
+  entry.append(line,element('p','pv',row.moves.map(m=>m.san).join('   ')));
+  const facts=Studio.facts(row);if(facts.length)entry.append(element('p','fact',facts.join(' · ')));
+  root.append(entry)
  }
- const explanation=m.san.endsWith('#')?'This move delivers checkmate.':castle?'Bring the king to safety and move the rook into play.':m.san.endsWith('+')?'This puts the opposing king in check.':m.captured?'Capture the '+names[m.captured].toLowerCase()+' from '+m.from+'.':m.promotion?'Promote the pawn to a '+names[m.promotion].toLowerCase()+'.':m.piece==='p'&&['e4','d4','e5','d5'].includes(m.to)?'Take space in the center.':(['n','b'].includes(m.piece)&&[1,8].includes(+m.from[1])&&recent.length<18)?'Develop a piece from the back rank.':'Move the '+names[m.piece].toLowerCase()+' from '+m.from+' to '+m.to+'.';
- describe(title,explanation);
- if(line.length>1)$('advice').append(element('div','variation',line.join('   ')));
- $('hint').disabled=false;$('hint').innerHTML=svg('Eye')+'Hide hint';$('repeat').hidden=false;
- $('depth').textContent=info.depth?'Depth '+info.depth:'';arrow(m);
- if(settings.voice)speak(hintText)
+ root.append(element('small','', 'Scores favor White when positive. M indicates mate.'))
 }
+$('compare').onclick=()=>{
+ const show=$('variations').hidden;$('variations').hidden=!show;$('compare').setAttribute('aria-expanded',show)
+};
 $('hint').onclick=requestHint;
 window.addEventListener('DOMContentLoaded',boot);
-render();

@@ -7,8 +7,12 @@ if [ ! -s Web/engine.js ]; then
 fi
 node --check Web/coach.js
 node --check Web/camera.js
+node --check Web/sessions.js
 node Tests/moves.cjs Web/vision.js Web/rules.js
+node Tests/tracking.cjs
+node Tests/studio.cjs
 node Tests/engine.cjs
+node Tests/bridge.cjs
 python3 Scripts/prepare.py "$mode"
 xcodebuild -version
 if ! command -v xcodegen >/dev/null; then

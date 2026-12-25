@@ -153,6 +153,25 @@
         offset=clamp((sy-gain*sx)/n,-60,60);
       }
       for (let i=ch; i<rgb.length; i+=3) rgb[i]=rgb[i]*gain+offset;
+      // Remove gentle lighting gradients after a head turn. Fit only to
+      // small residuals inside squares so a moved piece or a passing hand
+      // cannot define the correction across the board.
+      let xx=0,xy=0,yy=0,xr=0,yr=0;
+      for(let y=2;y<SIZE;y+=4)for(let x=2;x<SIZE;x+=4){
+        const i=(y*SIZE+x)*3+ch,d=reference[i]-rgb[i];
+        const a=(x+.5)/SIZE-.5,b=(y+.5)/SIZE-.5;
+        const weight=1/(1+(d/14)**2)**2;
+        xx+=weight*a*a;xy+=weight*a*b;yy+=weight*b*b;
+        xr+=weight*a*d;yr+=weight*b*d;
+      }
+      const den=xx*yy-xy*xy;
+      if(den>100){
+        const gx=clamp((xr*yy-yr*xy)/den,-24,24),gy=clamp((yr*xx-xr*xy)/den,-24,24);
+        if(Math.abs(gx)+Math.abs(gy)>2){
+          for(let y=0;y<SIZE;y++)for(let x=0;x<SIZE;x++)
+            rgb[(y*SIZE+x)*3+ch]+=gx*((x+.5)/SIZE-.5)+gy*((y+.5)/SIZE-.5);
+        }
+      }
     }
   }
 
