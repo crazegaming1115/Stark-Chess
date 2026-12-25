@@ -1,0 +1,23 @@
+name: Check iPhone build
+"on":
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build unsigned for iPhone
+        run: |
+          set -euo pipefail
+          if [ ! -f project.yml ]; then
+            ditto -x -k StarkChess.zip source
+            cd source
+          fi
+          bash Scripts/cloud-build.sh check

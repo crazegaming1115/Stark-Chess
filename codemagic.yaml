@@ -1,0 +1,51 @@
+# Either commit the unpacked source tree or upload this file beside StarkChess.zip.
+# Both workflows are manual. Only the second uses your Apple signing identities.
+workflows:
+  check:
+    name: 1 - Check iPhone build
+    instance_type: mac_mini_m2
+    max_build_duration: 40
+    environment:
+      xcode: "27.2"
+    scripts:
+      - name: Build without signing
+        script: |
+          set -euo pipefail
+          if [ ! -f project.yml ]; then
+            test -f StarkChess.zip || { echo 'Add StarkChess.zip beside codemagic.yaml.'; exit 1; }
+            ditto -x -k StarkChess.zip source
+            cd source
+          fi
+          bash Scripts/cloud-build.sh check
+  testflight:
+    name: 2 - Private TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 40
+    integrations:
+      app_store_connect: stark_key
+    environment:
+      xcode: "27.2"
+      ios_signing:
+        certificates:
+          - stark_cert
+        provisioning_profiles:
+          - profile: stark_profile
+            environment_variable: STARK_PROFILE_PATH
+    scripts:
+      - name: Sign for internal testing
+        script: |
+          set -euo pipefail
+          if [ ! -f project.yml ]; then
+            test -f StarkChess.zip || { echo 'Add StarkChess.zip beside codemagic.yaml.'; exit 1; }
+            ditto -x -k StarkChess.zip source
+            cd source
+          fi
+          bash Scripts/cloud-build.sh signed
+    artifacts:
+      - "**/build/ios/ipa/*.ipa"
+    publishing:
+      app_store_connect:
+        auth: integration
+        # Upload only. The owner selects their internal group in App Store Connect.
+        submit_to_testflight: false
+        submit_to_app_store: false
